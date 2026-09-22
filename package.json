@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-ovh",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Comprehensive n8n nodes for OVH API integration - Developed by Ascenzia, experts in AI agent creation",
   "keywords": [
     "n8n-community-node-package",
@@ -24,6 +24,7 @@
   "homepage": "https://ascenzia.fr",
   "author": {
     "name": "Ascenzia",
+    "email": "contact@ascenzia.fr",
     "url": "https://ascenzia.fr"
   },
   "repository": {
@@ -51,14 +52,19 @@
       "dist/credentials/OvhApi.credentials.js"
     ],
     "nodes": [
-      "dist/nodes/OvhAi/OvhAi.node.js",
-      "dist/nodes/OvhDomain/OvhDomain.node.js",
-      "dist/nodes/OvhDedicatedServer/OvhDedicatedServer.node.js",
-      "dist/nodes/OvhKubernetes/OvhKubernetes.node.js",
       "dist/nodes/OvhAccount/OvhAccount.node.js",
-      "dist/nodes/OvhPrivateNetwork/OvhPrivateNetwork.node.js",
+      "dist/nodes/OvhAi/OvhAi.node.js",
+      "dist/nodes/OvhCompute/OvhCompute.node.js",
+      "dist/nodes/OvhContainerRegistry/OvhContainerRegistry.node.js",
+      "dist/nodes/OvhDataProcessing/OvhDataProcessing.node.js",
+      "dist/nodes/OvhDatabase/OvhDatabase.node.js",
+      "dist/nodes/OvhDedicatedServer/OvhDedicatedServer.node.js",
+      "dist/nodes/OvhDomain/OvhDomain.node.js",
       "dist/nodes/OvhHostedPrivateCloud/OvhHostedPrivateCloud.node.js",
-      "dist/nodes/OvhOrder/OvhOrder.node.js"
+      "dist/nodes/OvhKubernetes/OvhKubernetes.node.js",
+      "dist/nodes/OvhOrder/OvhOrder.node.js",
+      "dist/nodes/OvhPrivateNetwork/OvhPrivateNetwork.node.js",
+      "dist/nodes/OvhStorage/OvhStorage.node.js"
     ]
   },
   "devDependencies": {
@@ -73,25 +79,5 @@
   },
   "peerDependencies": {
     "n8n-workflow": "*"
-  },
-  "overrides": {
-    "backslash": "<0.2.1",
-    "chalk-template": "<1.1.1",
-    "supports-hyperlinks": "<4.1.1",
-    "has-ansi": "<6.0.1",
-    "simple-swizzle": "<0.2.3",
-    "color-string": "<2.1.1",
-    "error-ex": "<1.3.3",
-    "color-name": "<2.0.1",
-    "is-arrayish": "<0.3.3",
-    "slice-ansi": "<7.1.1",
-    "color-convert": "<3.1.1",
-    "wrap-ansi": "<9.0.1",
-    "ansi-regex": "<6.2.1",
-    "supports-color": "<10.2.1",
-    "strip-ansi": "<7.1.1",
-    "chalk": "<5.6.1",
-    "debug": "<4.4.2",
-    "ansi-styles": "<6.2.2"
   }
 }

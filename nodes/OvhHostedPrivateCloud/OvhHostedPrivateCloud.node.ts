@@ -7,13 +7,13 @@ import {
 	IHttpRequestMethods,
 } from 'n8n-workflow';
 import { NodeConnectionType, NodeOperationError } from 'n8n-workflow';
-import { createHash } from 'crypto';
+import { ovhApiRequest } from '../shared/GenericFunctions';
 
 export class OvhHostedPrivateCloud implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'OVH Hosted Private Cloud',
 		name: 'ovhHostedPrivateCloud',
-		icon: 'file:ovh.svg',
+		icon: { light: 'file:ovh.svg', dark: 'file:ovh.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -21,6 +21,7 @@ export class OvhHostedPrivateCloud implements INodeType {
 		defaults: {
 			name: 'OVH Hosted Private Cloud',
 		},
+		usableAsTool: true,
 		inputs: [NodeConnectionType.Main],
 		outputs: [NodeConnectionType.Main],
 		credentials: [
@@ -382,8 +383,7 @@ export class OvhHostedPrivateCloud implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
-		const returnData: IDataObject[] = [];
-		const credentials = await this.getCredentials('ovhApi');
+		const returnData: INodeExecutionData[] = [];
 
 		for (let i = 0; i < items.length; i++) {
 			try {
@@ -485,55 +485,33 @@ export class OvhHostedPrivateCloud implements INodeType {
 					throw new NodeOperationError(this.getNode(), `Invalid operation: ${resource} - ${operation}`, { itemIndex: i });
 				}
 
-				// Prepare request
-				const timestamp = Math.floor(Date.now() / 1000).toString();
-				const hasBody = method === 'POST';
-				const bodyString = hasBody ? JSON.stringify(body) : '';
-				const fullUrl = `${credentials.endpoint}${endpoint}`;
-				
-				const signatureData = [
-					credentials.applicationSecret,
-					credentials.consumerKey,
-					method,
-					fullUrl,
-					bodyString,
-					timestamp,
-				].join('+');
-
-				const signature = '$1$' + createHash('sha1').update(signatureData).digest('hex');
-				
-				const options = {
-					method,
-					uri: fullUrl,
-					headers: {
-						'X-Ovh-Application': credentials.applicationKey,
-						'X-Ovh-Consumer': credentials.consumerKey,
-						'X-Ovh-Signature': signature,
-						'X-Ovh-Timestamp': timestamp,
-						'Content-Type': 'application/json',
-					},
-					body: hasBody ? body : undefined,
-					json: true,
-				};
-
-				const responseData = await this.helpers.request(options);
+				const responseData = await ovhApiRequest(this, method, endpoint, body);
 
 				// Handle array responses for getAll operations
 				if (operation === 'getAll' && Array.isArray(responseData)) {
 					for (const item of responseData) {
 						if (typeof item === 'string' || typeof item === 'number') {
-							returnData.push({ id: item, resource, operation });
+							returnData.push({
+								json: { id: item, resource, operation },
+								pairedItem: { item: i },
+							});
 						} else {
-							returnData.push({ json: item as IDataObject, resource, operation });
+							returnData.push({
+								json: { ...(item as IDataObject), resource, operation },
+								pairedItem: { item: i },
+							});
 						}
 					}
 				} else {
-					returnData.push({ json: responseData as IDataObject, resource, operation });
+					returnData.push({
+						json: { ...(responseData as IDataObject), resource, operation },
+						pairedItem: { item: i },
+					});
 				}
 
 			} catch (error) {
 				if (this.continueOnFail()) {
-					returnData.push({ error: error.message, json: {} });
+					returnData.push({ json: { error: error.message }, pairedItem: { item: i } });
 					continue;
 				}
 				
@@ -558,6 +536,6 @@ export class OvhHostedPrivateCloud implements INodeType {
 			}
 		}
 
-		return [this.helpers.returnJsonArray(returnData)];
+		return [returnData];
 	}
 }

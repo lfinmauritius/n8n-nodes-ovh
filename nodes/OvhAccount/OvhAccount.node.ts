@@ -5,16 +5,16 @@ import {
 	INodeTypeDescription,
 	IDataObject,
 	IHttpRequestMethods,
-	IRequestOptions,
+	IBinaryKeyData,
 } from 'n8n-workflow';
 import { NodeConnectionType, NodeOperationError } from 'n8n-workflow';
-import { createHash } from 'crypto';
+import { ovhApiRequest, ovhDownload } from '../shared/GenericFunctions';
 
 export class OvhAccount implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'OVH Account',
 		name: 'ovhAccount',
-		icon: 'file:ovh.svg',
+		icon: { light: 'file:ovh.svg', dark: 'file:ovh.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -22,6 +22,7 @@ export class OvhAccount implements INodeType {
 		defaults: {
 			name: 'OVH Account',
 		},
+		usableAsTool: true,
 		inputs: [NodeConnectionType.Main],
 		outputs: [NodeConnectionType.Main],
 		credentials: [
@@ -1004,7 +1005,21 @@ export class OvhAccount implements INodeType {
 						operation: ['get', 'download', 'getPayment'],
 					},
 				},
-
+				description: 'ID of the bill, as returned by the Get Many operation',
+			},
+			{
+				displayName: 'Put Output File in Field',
+				name: 'binaryPropertyName',
+				type: 'string',
+				default: 'data',
+				required: true,
+				hint: 'The name of the output binary field to put the PDF in',
+				displayOptions: {
+					show: {
+						resource: ['bill'],
+						operation: ['download'],
+					},
+				},
 			},
 			{
 				displayName: 'Contact ID',
@@ -1397,12 +1412,10 @@ export class OvhAccount implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
 		const returnData: IDataObject[] = [];
-		const credentials = await this.getCredentials('ovhApi');
-
-		const endpoint = credentials.endpoint as string;
-		const applicationKey = credentials.applicationKey as string;
-		const applicationSecret = credentials.applicationSecret as string;
-		const consumerKey = credentials.consumerKey as string;
+		// Index of the input item each output row came from, so pairedItem can be
+		// restored even for operations that emit several rows per input item.
+		const sourceItemIndexes: number[] = [];
+		const binaryByRow = new Map<number, IBinaryKeyData>();
 
 		for (let i = 0; i < items.length; i++) {
 			try {
@@ -1579,8 +1592,37 @@ export class OvhAccount implements INodeType {
 							qs.orderId = filters.orderId;
 						}
 					} else if (operation === 'download') {
+						// The OVH API has no /me/bill/{billId}/download route. The bill
+						// itself carries a pre-signed `pdfUrl`, which is fetched directly.
 						const billId = this.getNodeParameter('billId', i) as string;
-						path = `/me/bill/${billId}/download`;
+						const binaryPropertyName = this.getNodeParameter(
+							'binaryPropertyName',
+							i,
+							'data',
+						) as string;
+
+						const bill = (await ovhApiRequest(this, 'GET', `/me/bill/${billId}`)) as IDataObject;
+						const pdfUrl = (bill.pdfUrl ?? bill.url) as string | undefined;
+
+						if (!pdfUrl) {
+							throw new NodeOperationError(
+								this.getNode(),
+								`Bill "${billId}" does not expose a PDF URL`,
+								{ itemIndex: i },
+							);
+						}
+
+						const pdf = await ovhDownload(this, pdfUrl);
+
+						binaryByRow.set(returnData.length, {
+							[binaryPropertyName]: await this.helpers.prepareBinaryData(
+								pdf,
+								`${billId}.pdf`,
+								'application/pdf',
+							),
+						});
+						returnData.push({ ...bill, resource, operation });
+						continue;
 					} else if (operation === 'getPayment') {
 						const billId = this.getNodeParameter('billId', i) as string;
 						path = `/me/bill/${billId}/payment`;
@@ -1622,61 +1664,29 @@ export class OvhAccount implements INodeType {
 					if (operation === 'getBalance') {
 						path = '/me/credit/balance';
 					} else if (operation === 'getMovements') {
-						// Handle special case for movements - need to fetch from multiple endpoints
-						const ts = Math.round(Date.now() / 1000);
-						
-						// First get all balances
-						const balancesResponse = await this.helpers.request({
-							method: 'GET',
-							url: `${endpoint}/me/credit/balance`,
-							headers: {
-								'X-Ovh-Application': applicationKey,
-								'X-Ovh-Timestamp': ts.toString(),
-								'X-Ovh-Signature': '$1$' + createHash('sha1').update([applicationSecret, consumerKey, 'GET', `${endpoint}/me/credit/balance`, '', ts].join('+')).digest('hex'),
-								'X-Ovh-Consumer': consumerKey,
-							},
-							json: true,
-						});
+						// Movements are spread over one endpoint per balance, so they are
+						// collected here instead of going through the generic request below.
+						const balances = (await ovhApiRequest(this, 'GET', '/me/credit/balance')) as string[];
 
-						// Then get movements for each balance
-						const allMovements = [];
-						for (const balanceName of balancesResponse) {
-							const movementsPath = `/me/credit/balance/${balanceName}/movement`;
-							const ts2 = Math.round(Date.now() / 1000);
-							const movementsResponse = await this.helpers.request({
-								method: 'GET',
-								url: `${endpoint}${movementsPath}`,
-								headers: {
-									'X-Ovh-Application': applicationKey,
-									'X-Ovh-Timestamp': ts2.toString(),
-									'X-Ovh-Signature': '$1$' + createHash('sha1').update([applicationSecret, consumerKey, 'GET', `${endpoint}${movementsPath}`, '', ts2].join('+')).digest('hex'),
-									'X-Ovh-Consumer': consumerKey,
-								},
-								json: true,
-							});
-							
-							// Get details for each movement
-							for (const movementId of movementsResponse) {
-								const movementDetailPath = `/me/credit/balance/${balanceName}/movement/${movementId}`;
-								const ts3 = Math.round(Date.now() / 1000);
-								const movementDetail = await this.helpers.request({
-									method: 'GET',
-									url: `${endpoint}${movementDetailPath}`,
-									headers: {
-										'X-Ovh-Application': applicationKey,
-										'X-Ovh-Timestamp': ts3.toString(),
-										'X-Ovh-Signature': '$1$' + createHash('sha1').update([applicationSecret, consumerKey, 'GET', `${endpoint}${movementDetailPath}`, '', ts3].join('+')).digest('hex'),
-										'X-Ovh-Consumer': consumerKey,
-									},
-									json: true,
-								});
-								allMovements.push({ ...movementDetail, balanceName });
+						for (const balanceName of balances) {
+							const movementIds = (await ovhApiRequest(
+								this,
+								'GET',
+								`/me/credit/balance/${balanceName}/movement`,
+							)) as number[];
+
+							for (const movementId of movementIds) {
+								const movement = (await ovhApiRequest(
+									this,
+									'GET',
+									`/me/credit/balance/${balanceName}/movement/${movementId}`,
+								)) as IDataObject;
+
+								returnData.push({ ...movement, balanceName });
 							}
 						}
-						
-						// Return all movements directly
-						returnData.push(...allMovements.map(movement => ({ json: movement })));
-						continue; // Skip the normal processing
+
+						continue;
 					}
 				}
 				// Document resource
@@ -1811,54 +1821,7 @@ export class OvhAccount implements INodeType {
 					}
 				}
 
-				// Prepare the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const url = `${endpoint}${path}`;
-
-				// Build query string
-				let queryString = '';
-				if (Object.keys(qs).length > 0) {
-					queryString = '?' + Object.keys(qs)
-						.map(key => `${encodeURIComponent(key)}=${encodeURIComponent(qs[key] as string)}`)
-						.join('&');
-				}
-
-				// Create signature
-				let bodyForSignature = '';
-				if (method !== 'GET' && method !== 'DELETE' && Object.keys(body).length > 0) {
-					// Match official OVH SDK: JSON.stringify + unicode escaping
-					bodyForSignature = JSON.stringify(body).replace(/[\u0080-\uFFFF]/g, (m) => {
-						return '\\u' + ('0000' + m.charCodeAt(0).toString(16)).slice(-4);
-					});
-				}
-
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					url + queryString,
-					bodyForSignature,
-					timestamp,
-				];
-
-				const signature =
-					'$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const options: IRequestOptions = {
-					method,
-					uri: url + queryString,
-					headers: {
-						'X-Ovh-Application': applicationKey,
-						'X-Ovh-Timestamp': timestamp.toString(),
-						'X-Ovh-Signature': signature,
-						'X-Ovh-Consumer': consumerKey,
-						'Content-Type': 'application/json',
-					},
-					body: method !== 'GET' && method !== 'DELETE' ? body : undefined,
-					json: true,
-				};
-
-				const responseData = await this.helpers.request(options);
+				const responseData = await ovhApiRequest(this, method, path, body, qs);
 
 				// Handle special operations responses
 				if (operation === 'delete' || operation === 'deleteIp' || operation === 'deleteTotp' || 
@@ -1919,15 +1882,26 @@ export class OvhAccount implements INodeType {
 
 			} catch (error) {
 				if (this.continueOnFail()) {
-					returnData.push({ json: { error: error.message }, pairedItem: { item: i } });
+					returnData.push({ error: error.message });
 				} else {
 					throw new NodeOperationError(this.getNode(), error, {
 						itemIndex: i,
 					});
 				}
+			} finally {
+				while (sourceItemIndexes.length < returnData.length) {
+					sourceItemIndexes.push(i);
+				}
 			}
 		}
 
-		return [this.helpers.returnJsonArray(returnData)];
+		return [
+			returnData.map((json, row) => {
+				const binary = binaryByRow.get(row);
+				return binary === undefined
+					? { json, pairedItem: { item: sourceItemIndexes[row] } }
+					: { json, binary, pairedItem: { item: sourceItemIndexes[row] } };
+			}),
+		];
 	}
 }

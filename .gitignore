@@ -9,6 +9,7 @@ yarn.lock
 # IDE and development environment folders
 .vscode/
 .claude/
+.serena/
 .git-rewrite/
 CLAUDE.md
 

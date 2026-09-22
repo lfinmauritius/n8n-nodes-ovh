@@ -7,16 +7,15 @@ import {
 	IHttpRequestMethods,
 	ILoadOptionsFunctions,
 	INodePropertyOptions,
-	IRequestOptions,
 } from 'n8n-workflow';
 import { NodeConnectionType, NodeOperationError } from 'n8n-workflow';
-import { createHash } from 'crypto';
+import { ovhApiRequest } from '../shared/GenericFunctions';
 
 export class OvhDedicatedServer implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'OVH Dedicated Server',
 		name: 'ovhDedicatedServer',
-		icon: 'file:ovh.svg',
+		icon: { light: 'file:ovh.svg', dark: 'file:ovh.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -24,6 +23,7 @@ export class OvhDedicatedServer implements INodeType {
 		defaults: {
 			name: 'OVH Dedicated Server',
 		},
+		usableAsTool: true,
 		inputs: [NodeConnectionType.Main],
 		outputs: [NodeConnectionType.Main],
 		credentials: [
@@ -851,56 +851,16 @@ export class OvhDedicatedServer implements INodeType {
 			async getServers(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const returnData: INodePropertyOptions[] = [];
 				
-				const credentials = await this.getCredentials('ovhApi');
-				const endpoint = credentials.endpoint as string;
-				const applicationKey = credentials.applicationKey as string;
-				const applicationSecret = credentials.applicationSecret as string;
-				const consumerKey = credentials.consumerKey as string;
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}/dedicated/server`;
-				const method = 'GET';
-
-				// Generate signature
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					'',
-					timestamp,
-				];
-
-				const signature = '$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true,
-				};
-
-				try {
-					const servers = await this.helpers.request(options);
-					
-					if (Array.isArray(servers)) {
-						for (const server of servers) {
-							returnData.push({
-								name: server,
-								value: server,
-							});
-						}
+				const servers = await ovhApiRequest(this, 'GET', '/dedicated/server');
+				
+				if (Array.isArray(servers)) {
+					for (const server of servers) {
+						returnData.push({
+							name: server,
+							value: server,
+						});
 					}
-				} catch (error) {
-					console.error('Error loading servers:', error);
 				}
 
 				return returnData.sort((a, b) => a.name.localeCompare(b.name));
@@ -929,45 +889,10 @@ export class OvhDedicatedServer implements INodeType {
 						}];
 					}
 
-				const credentials = await this.getCredentials('ovhApi');
-				const endpoint = credentials.endpoint as string;
-				const applicationKey = credentials.applicationKey as string;
-				const applicationSecret = credentials.applicationSecret as string;
-				const consumerKey = credentials.consumerKey as string;
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
 				const serverNameTrimmed = serverName.trim();
-				const fullUrl = `${endpoint}/dedicated/server/${serverNameTrimmed}/install/compatibleTemplates`;
-				const method = 'GET';
 
-				// Generate signature
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					'',
-					timestamp,
-				];
-
-				const signature = '$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true,
-				};
-
-					const response = await this.helpers.request(options);
+					const response = await ovhApiRequest(this, 'GET', `/dedicated/server/${serverNameTrimmed}/install/compatibleTemplates`);
 					
 					// Handle both array format and object format with categories
 					if (Array.isArray(response)) {
@@ -1017,48 +942,13 @@ export class OvhDedicatedServer implements INodeType {
 						}];
 					}
 
-				const credentials = await this.getCredentials('ovhApi');
-				const endpoint = credentials.endpoint as string;
-				const applicationKey = credentials.applicationKey as string;
-				const applicationSecret = credentials.applicationSecret as string;
-				const consumerKey = credentials.consumerKey as string;
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
 				const serverNameTrimmed = serverName.trim();
 				const templateNameTrimmed = templateName.trim();
 				const path = `/dedicated/server/${serverNameTrimmed}/install/compatibleTemplatePartitionSchemes`;
 				const queryParams = `templateName=${encodeURIComponent(templateNameTrimmed)}`;
-				const fullUrl = `${endpoint}${path}?${queryParams}`;
-				const method = 'GET';
 
-				// Generate signature
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					'',
-					timestamp,
-				];
-
-				const signature = '$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true,
-				};
-
-					const schemes = await this.helpers.request(options);
+					const schemes = await ovhApiRequest(this, 'GET', `${path}?${queryParams}`);
 					
 					if (Array.isArray(schemes)) {
 						// Add a default option first
@@ -1100,56 +990,16 @@ export class OvhDedicatedServer implements INodeType {
 					return returnData;
 				}
 
-				const credentials = await this.getCredentials('ovhApi');
-				const endpoint = credentials.endpoint as string;
-				const applicationKey = credentials.applicationKey as string;
-				const applicationSecret = credentials.applicationSecret as string;
-				const consumerKey = credentials.consumerKey as string;
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}/dedicated/server/${serverName}/task`;
-				const method = 'GET';
-
-				// Generate signature
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					'',
-					timestamp,
-				];
-
-				const signature = '$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true,
-				};
-
-				try {
-					const tasks = await this.helpers.request(options);
-					
-					if (Array.isArray(tasks)) {
-						for (const task of tasks) {
-							returnData.push({
-								name: `Task ${task}`,
-								value: task,
-							});
-						}
+				const tasks = await ovhApiRequest(this, 'GET', `/dedicated/server/${serverName}/task`);
+				
+				if (Array.isArray(tasks)) {
+					for (const task of tasks) {
+						returnData.push({
+							name: `Task ${task}`,
+							value: task,
+						});
 					}
-				} catch (error) {
-					console.error('Error loading tasks:', error);
 				}
 
 				return returnData.sort((a, b) => Number(a.value) - Number(b.value));
@@ -1164,56 +1014,16 @@ export class OvhDedicatedServer implements INodeType {
 					return returnData;
 				}
 
-				const credentials = await this.getCredentials('ovhApi');
-				const endpoint = credentials.endpoint as string;
-				const applicationKey = credentials.applicationKey as string;
-				const applicationSecret = credentials.applicationSecret as string;
-				const consumerKey = credentials.consumerKey as string;
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}/dedicated/server/${serverName}/intervention`;
-				const method = 'GET';
-
-				// Generate signature
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					'',
-					timestamp,
-				];
-
-				const signature = '$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true,
-				};
-
-				try {
-					const interventions = await this.helpers.request(options);
-					
-					if (Array.isArray(interventions)) {
-						for (const intervention of interventions) {
-							returnData.push({
-								name: `Intervention ${intervention}`,
-								value: intervention,
-							});
-						}
+				const interventions = await ovhApiRequest(this, 'GET', `/dedicated/server/${serverName}/intervention`);
+				
+				if (Array.isArray(interventions)) {
+					for (const intervention of interventions) {
+						returnData.push({
+							name: `Intervention ${intervention}`,
+							value: intervention,
+						});
 					}
-				} catch (error) {
-					console.error('Error loading interventions:', error);
 				}
 
 				return returnData.sort((a, b) => Number(a.value) - Number(b.value));
@@ -1228,56 +1038,16 @@ export class OvhDedicatedServer implements INodeType {
 					return returnData;
 				}
 
-				const credentials = await this.getCredentials('ovhApi');
-				const endpoint = credentials.endpoint as string;
-				const applicationKey = credentials.applicationKey as string;
-				const applicationSecret = credentials.applicationSecret as string;
-				const consumerKey = credentials.consumerKey as string;
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}/dedicated/server/${serverName}/ips`;
-				const method = 'GET';
-
-				// Generate signature
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					'',
-					timestamp,
-				];
-
-				const signature = '$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true,
-				};
-
-				try {
-					const ips = await this.helpers.request(options);
-					
-					if (Array.isArray(ips)) {
-						for (const ip of ips) {
-							returnData.push({
-								name: ip,
-								value: ip,
-							});
-						}
+				const ips = await ovhApiRequest(this, 'GET', `/dedicated/server/${serverName}/ips`);
+				
+				if (Array.isArray(ips)) {
+					for (const ip of ips) {
+						returnData.push({
+							name: ip,
+							value: ip,
+						});
 					}
-				} catch (error) {
-					console.error('Error loading IPs:', error);
 				}
 
 				return returnData.sort((a, b) => a.name.localeCompare(b.name));
@@ -1292,56 +1062,16 @@ export class OvhDedicatedServer implements INodeType {
 					return returnData;
 				}
 
-				const credentials = await this.getCredentials('ovhApi');
-				const endpoint = credentials.endpoint as string;
-				const applicationKey = credentials.applicationKey as string;
-				const applicationSecret = credentials.applicationSecret as string;
-				const consumerKey = credentials.consumerKey as string;
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}/dedicated/server/${serverName}/virtualMac`;
-				const method = 'GET';
-
-				// Generate signature
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					'',
-					timestamp,
-				];
-
-				const signature = '$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true,
-				};
-
-				try {
-					const macs = await this.helpers.request(options);
-					
-					if (Array.isArray(macs)) {
-						for (const mac of macs) {
-							returnData.push({
-								name: mac,
-								value: mac,
-							});
-						}
+				const macs = await ovhApiRequest(this, 'GET', `/dedicated/server/${serverName}/virtualMac`);
+				
+				if (Array.isArray(macs)) {
+					for (const mac of macs) {
+						returnData.push({
+							name: mac,
+							value: mac,
+						});
 					}
-				} catch (error) {
-					console.error('Error loading virtual MACs:', error);
 				}
 
 				return returnData.sort((a, b) => a.name.localeCompare(b.name));
@@ -1356,56 +1086,16 @@ export class OvhDedicatedServer implements INodeType {
 					return returnData;
 				}
 
-				const credentials = await this.getCredentials('ovhApi');
-				const endpoint = credentials.endpoint as string;
-				const applicationKey = credentials.applicationKey as string;
-				const applicationSecret = credentials.applicationSecret as string;
-				const consumerKey = credentials.consumerKey as string;
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}/dedicated/server/${serverName}/secondaryDnsDomains`;
-				const method = 'GET';
-
-				// Generate signature
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					'',
-					timestamp,
-				];
-
-				const signature = '$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true,
-				};
-
-				try {
-					const domains = await this.helpers.request(options);
-					
-					if (Array.isArray(domains)) {
-						for (const domain of domains) {
-							returnData.push({
-								name: domain,
-								value: domain,
-							});
-						}
+				const domains = await ovhApiRequest(this, 'GET', `/dedicated/server/${serverName}/secondaryDnsDomains`);
+				
+				if (Array.isArray(domains)) {
+					for (const domain of domains) {
+						returnData.push({
+							name: domain,
+							value: domain,
+						});
 					}
-				} catch (error) {
-					console.error('Error loading secondary DNS domains:', error);
 				}
 
 				return returnData.sort((a, b) => a.name.localeCompare(b.name));
@@ -1415,15 +1105,10 @@ export class OvhDedicatedServer implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
-		const returnData: IDataObject[] = [];
+		const returnData: INodeExecutionData[] = [];
 		const resource = this.getNodeParameter('resource', 0) as string;
 		const operation = this.getNodeParameter('operation', 0) as string;
 
-		const credentials = await this.getCredentials('ovhApi');
-		const endpoint = credentials.endpoint as string;
-		const applicationKey = credentials.applicationKey as string;
-		const applicationSecret = credentials.applicationSecret as string;
-		const consumerKey = credentials.consumerKey as string;
 
 		for (let i = 0; i < items.length; i++) {
 			try {
@@ -1717,66 +1402,8 @@ export class OvhDedicatedServer implements INodeType {
 					}
 				}
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}${path}`;
 
-				// Prepare body for signature exactly like official OVH SDK
-				let bodyForSignature = '';
-				if (method === 'POST' || method === 'PUT') {
-					if (Object.keys(body).length > 0) {
-						// Match official OVH SDK: JSON.stringify + unicode escaping
-						bodyForSignature = JSON.stringify(body).replace(/[\u0080-\uFFFF]/g, (m) => {
-							return '\\u' + ('0000' + m.charCodeAt(0).toString(16)).slice(-4);
-						});
-					}
-				}
-
-				// Generate signature exactly like official OVH SDK
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					bodyForSignature,
-					timestamp,
-				];
-
-				const signature =
-					'$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers: any = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true, // Always parse JSON responses
-				};
-
-				// Only add body and content-type for POST/PUT requests
-				if (method === 'POST' || method === 'PUT') {
-					if (Object.keys(body).length > 0) {
-						options.body = body;
-						headers['Content-Type'] = 'application/json';
-					}
-				}
-
-				responseData = await this.helpers.request(options);
-
-				// Parse JSON manually for GET requests
-				if (method === 'GET' && typeof responseData === 'string') {
-					try {
-						responseData = JSON.parse(responseData);
-					} catch (error) {
-						// If JSON parsing fails, keep the original response
-					}
-				}
+				responseData = await ovhApiRequest(this, method, path, body);
 
 				if (Array.isArray(responseData)) {
 					// For arrays, create proper objects based on the operation
@@ -1784,22 +1411,22 @@ export class OvhDedicatedServer implements INodeType {
 						if (typeof item === 'string' || typeof item === 'number') {
 							// Provide more context based on the resource and operation
 							if (resource === 'intervention' && operation === 'getAll') {
-								returnData.push({ json: { interventionId: item, id: item } });
+								returnData.push({ json: { interventionId: item, id: item }, pairedItem: { item: i } });
 							} else if (resource === 'task' && operation === 'getAll') {
-								returnData.push({ json: { taskId: item, id: item } });
+								returnData.push({ json: { taskId: item, id: item }, pairedItem: { item: i } });
 							} else if (resource === 'network' && operation === 'getVirtualMacs') {
-								returnData.push({ json: { macAddress: item, mac: item } });
+								returnData.push({ json: { macAddress: item, mac: item }, pairedItem: { item: i } });
 							} else if (resource === 'network' && operation === 'getSecondaryDns') {
-								returnData.push({ json: { domain: item, domainName: item } });
+								returnData.push({ json: { domain: item, domainName: item }, pairedItem: { item: i } });
 							} else {
-								returnData.push({ json: { value: item } });
+								returnData.push({ json: { value: item }, pairedItem: { item: i } });
 							}
 						} else {
-							returnData.push({ json: item });
+							returnData.push({ json: item, pairedItem: { item: i } });
 						}
 					});
 				} else {
-					returnData.push(responseData as IDataObject);
+					returnData.push({ json: responseData as IDataObject, pairedItem: { item: i } });
 				}
 			} catch (error) {
 				// Special handling for installation status when no installation is in progress
@@ -1809,6 +1436,7 @@ export class OvhDedicatedServer implements INodeType {
 							status: 'no_installation',
 							message: 'No installation or reinstallation in progress',
 						},
+						pairedItem: { item: i },
 					});
 					// Special handling for security features that may not be available
 				} else if (resource === 'security' && error.statusCode === 404) {
@@ -1818,6 +1446,7 @@ export class OvhDedicatedServer implements INodeType {
 								available: false,
 								message: 'Firewall feature is not available for this server',
 							},
+							pairedItem: { item: i },
 						});
 					} else if (operation === 'getIpSpoof') {
 						returnData.push({
@@ -1825,6 +1454,7 @@ export class OvhDedicatedServer implements INodeType {
 								available: false,
 								message: 'IP spoof protection information is not available for this server',
 							},
+							pairedItem: { item: i },
 						});
 					} else {
 						returnData.push({
@@ -1832,6 +1462,7 @@ export class OvhDedicatedServer implements INodeType {
 								available: false,
 								message: 'This security feature is not available for this server',
 							},
+							pairedItem: { item: i },
 						});
 					}
 				} else if (this.continueOnFail()) {
@@ -1844,6 +1475,6 @@ export class OvhDedicatedServer implements INodeType {
 			}
 		}
 
-		return [this.helpers.returnJsonArray(returnData)];
+		return [returnData];
 	}
 }

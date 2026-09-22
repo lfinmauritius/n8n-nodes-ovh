@@ -5,16 +5,15 @@ import {
 	INodeTypeDescription,
 	IDataObject,
 	IHttpRequestMethods,
-	IRequestOptions,
 } from 'n8n-workflow';
 import { NodeConnectionType, NodeOperationError } from 'n8n-workflow';
-import { createHash } from 'crypto';
+import { ovhApiRequest } from '../shared/GenericFunctions';
 
 export class OvhKubernetes implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'OVH Kubernetes',
 		name: 'ovhKubernetes',
-		icon: 'file:ovh.svg',
+		icon: { light: 'file:ovh.svg', dark: 'file:ovh.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -22,6 +21,7 @@ export class OvhKubernetes implements INodeType {
 		defaults: {
 			name: 'OVH Kubernetes',
 		},
+		usableAsTool: true,
 		inputs: [NodeConnectionType.Main],
 		outputs: [NodeConnectionType.Main],
 		credentials: [
@@ -985,15 +985,9 @@ export class OvhKubernetes implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
-		const returnData: IDataObject[] = [];
+		const returnData: INodeExecutionData[] = [];
 		const resource = this.getNodeParameter('resource', 0) as string;
 		const operation = this.getNodeParameter('operation', 0) as string;
-
-		const credentials = await this.getCredentials('ovhApi');
-		const endpoint = credentials.endpoint as string;
-		const applicationKey = credentials.applicationKey as string;
-		const applicationSecret = credentials.applicationSecret as string;
-		const consumerKey = credentials.consumerKey as string;
 
 		for (let i = 0; i < items.length; i++) {
 			try {
@@ -1209,78 +1203,18 @@ export class OvhKubernetes implements INodeType {
 					}
 				}
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}${path}`;
-
-				// Prepare body for signature exactly like official OVH SDK
-				let bodyForSignature = '';
-				// DELETE requests should never have body in OVH API
-				if (method === 'POST' || method === 'PUT') {
-					if (Object.keys(body).length > 0) {
-						// Match official OVH SDK: JSON.stringify + unicode escaping
-						bodyForSignature = JSON.stringify(body).replace(/[\u0080-\uFFFF]/g, (m) => {
-							return '\\u' + ('0000' + m.charCodeAt(0).toString(16)).slice(-4);
-						});
-					}
-				}
-
-				// Generate signature exactly like official OVH SDK
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					bodyForSignature,
-					timestamp,
-				];
-
-				const signature =
-					'$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers: any = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true, // Always parse JSON responses
-				};
-
-				// Only add body and content-type for POST/PUT requests
-				// DELETE requests should never have body in OVH API
-				if (method === 'POST' || method === 'PUT') {
-					if (Object.keys(body).length > 0) {
-						options.body = body;
-						headers['Content-Type'] = 'application/json';
-					}
-				}
-
-				responseData = await this.helpers.request(options);
-
-				// Parse JSON manually for GET requests
-				if (method === 'GET' && typeof responseData === 'string') {
-					try {
-						responseData = JSON.parse(responseData);
-					} catch (error) {
-						// If JSON parsing fails, keep the original response
-					}
-				}
+				responseData = await ovhApiRequest(this, method, path, body);
 
 				// Handle DELETE operations with proper success message
 				if (method === 'DELETE') {
-					returnData.push({ 
-						json: { 
-							success: true, 
+					returnData.push({
+						json: {
+							success: true,
 							message: `${resource} deleted successfully`,
-							operation: operation,
-							resource: resource
-						} 
+							operation,
+							resource,
+						},
+						pairedItem: { item: i },
 					});
 				} else if (Array.isArray(responseData)) {
 					// For arrays, create proper objects based on the operation
@@ -1288,26 +1222,27 @@ export class OvhKubernetes implements INodeType {
 						if (typeof item === 'string' || typeof item === 'number') {
 							// For IP restrictions, return the IP directly as 'ip' field for easier use in delete operations
 							if (resource === 'ipRestriction' && operation === 'getAll') {
-								returnData.push({ json: { ip: item, value: item } });
+								returnData.push({ json: { ip: item, value: item }, pairedItem: { item: i } });
 							} else {
-								returnData.push({ json: { id: item, value: item } });
+								returnData.push({ json: { id: item, value: item }, pairedItem: { item: i } });
 							}
 						} else {
-							returnData.push({ json: item });
+							returnData.push({ json: item, pairedItem: { item: i } });
 						}
 					});
 				} else {
 					// Handle null/empty responses from successful operations
 					if (responseData === null || responseData === undefined) {
-						returnData.push({ 
-							json: { 
-								success: true, 
+						returnData.push({
+							json: {
+								success: true,
 								message: `${operation} completed successfully`,
-								resource: resource
-							} 
+								resource,
+							},
+							pairedItem: { item: i },
 						});
 					} else {
-						returnData.push({ json: responseData as IDataObject });
+						returnData.push({ json: responseData as IDataObject, pairedItem: { item: i } });
 					}
 				}
 			} catch (error) {
@@ -1321,6 +1256,6 @@ export class OvhKubernetes implements INodeType {
 			}
 		}
 
-		return [this.helpers.returnJsonArray(returnData)];
+		return [returnData];
 	}
 }

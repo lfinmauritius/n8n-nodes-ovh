@@ -12,18 +12,23 @@ Developed by [Ascenzia](https://ascenzia.fr)
 
 This n8n community node provides comprehensive integration with OVH's suite of cloud services, enabling powerful automation workflows for European cloud infrastructure.
 
-### 🔧 Active Nodes (8)
+### 🔧 Active Nodes (13)
 
 | Service | Description | Key Operations |
 |---------|-------------|----------------|
 | **AI** | Machine Learning & AI services | Applications, Training Jobs, Notebooks |
-| **Account** | Account & billing management | Profile, Billing, Contacts, API Keys |
+| **Account** | Account & billing management | Profile, Bills (incl. PDF download), Contacts, API Keys |
+| **Container Registry** | Managed container registry | Registries, Users, Credentials |
+| **Database** | Managed database services | Clusters, Users, Databases |
+| **Data Processing** | Analytics and processing | Jobs, Capabilities |
 | **Dedicated Server** | Bare metal infrastructure | Server management, OS installation, Networking |
 | **Domain** | Domain & DNS management | Domains, DNS Records (CRUD), Nameservers |
 | **Hosted Private Cloud** | VMware Private Cloud | Datacenters, Hosts, Storage, Networks |
 | **Kubernetes** | Managed Kubernetes service | Clusters, Node Pools, IP Restrictions |
-| **Order** (Beta) | Order & cart management | Carts, Items, Coupons, Checkout |
+| **Order** (Beta) | Order & cart management | Carts, Items, Coupons, Checkout, Domain availability |
 | **Private Network** | vRack private networking | IP Blocks, Service Integration, Tasks |
+| **Public Cloud Compute** | Public Cloud instances | Instances, SSH keys, Flavors, Images |
+| **Storage** | Object storage services | Containers, Objects, Regions |
 
 ### 🌍 Multi-Region Support
 
@@ -192,18 +197,35 @@ DELETE /vrack*
 - **🌐 Dynamic Endpoints**: Automatic region detection and endpoint selection
 - **📊 Consistent Responses**: Standardized data formats across all nodes
 - **🔒 Secure Authentication**: OVH API v1 signature implementation
+- **⏱️ Clock Drift Tolerance**: Requests are signed against OVH's own clock (`/auth/time`), so a host whose clock is off no longer fails with `QUERY_TIME_OUT` / "Query out of time"
+- **🧰 Usable as AI Tool**: Every node can be attached to an AI Agent
+
+### Downloading an Invoice
+
+**Account → Bill → Download** returns the invoice PDF as binary data. Pick the
+output field with *Put Output File in Field* (default `data`), then chain a
+*Write Binary File*, *Google Drive*, or e-mail node.
+
+The node resolves the invoice's `pdfUrl` itself — OVH has no
+`/me/bill/{billId}/download` route, which is why earlier versions failed with a
+`404` on the bill ID.
+
+### Subsidiary and Currency
+
+**Order → Cart → Create**, **Order → Cart Item → Add** and
+**Order → Domain Check → Check Availability** all expose an *OVH Subsidiary*
+field. Prices and availability are returned in that subsidiary's currency, so
+set it to your own country instead of leaving the default `FR` / EUR.
 
 ## 🛠️ Development
 
-### Coming Soon
+### Publishing
 
-Additional nodes are implemented but not yet activated:
-
-- **OVH Compute**: Public Cloud compute instances
-- **OVH Container Registry**: Managed container registry
-- **OVH Database**: Managed database services  
-- **OVH Data Processing**: Analytics and processing
-- **OVH Storage**: Object storage services
+The package is published from GitHub Actions with an
+[npm provenance](https://docs.npmjs.com/generating-provenance-statements)
+statement (`.github/workflows/publish.yml`), as required for n8n community node
+verification. Set the `NPM_TOKEN` repository secret and publish by creating a
+GitHub release.
 
 ## 🤝 Support
 
@@ -225,12 +247,20 @@ MIT License - see [LICENSE](LICENSE.md) file for details.
 
 ## 🏷️ Version History
 
-### v0.15.22 - Current
+### Unreleased
+- 🐛 **Fix**: `Account → Bill → Download` no longer hits the non-existent `/me/bill/{billId}/download` route; it resolves the invoice `pdfUrl` and returns the PDF as binary data ([#2](https://github.com/lfinmauritius/n8n-nodes-ovh/issues/2))
+- 🐛 **Fix**: requests are signed against OVH's server clock, removing spurious `400 QUERY_TIME_OUT` / "Query out of time" errors ([#2](https://github.com/lfinmauritius/n8n-nodes-ovh/issues/2))
+- 🐛 **Fix**: `ovhSubsidiary` is no longer hardcoded to `FR` in Domain Check and in the plan/configuration dropdowns ([#3](https://github.com/lfinmauritius/n8n-nodes-ovh/issues/3))
+- ♻️ Request signing moved into the `ovhApi` credential; all nodes now go through `httpRequestWithAuthentication`
+- ✨ All 13 nodes are registered, marked `usableAsTool`, ship light/dark icons and emit `pairedItem` links
+- ✅ Passes `npx @n8n/scan-community-package` static checks ([#4](https://github.com/lfinmauritius/n8n-nodes-ovh/issues/4))
+
+### v0.15.22 - Previous
 - 🆕 **Beta**: OVH Order node for cart and order management
 - ✨ Support for cart operations, coupons, and checkout
 - 🔧 Enhanced endpoint management across all nodes
 
-### v0.15.19 - Previous
+### v0.15.19 - Older
 - ✨ Multi-region endpoint support
 - 🐛 Enhanced error handling with troubleshooting
 - 🔧 Improved DELETE operations responses

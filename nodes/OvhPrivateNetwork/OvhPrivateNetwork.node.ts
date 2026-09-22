@@ -5,17 +5,16 @@ import {
 	INodeTypeDescription,
 	IDataObject,
 	IHttpRequestMethods,
-	IRequestOptions,
 	NodeOperationError,
 } from 'n8n-workflow';
 import { NodeConnectionType } from 'n8n-workflow';
-import { createHash } from 'crypto';
+import { ovhApiRequest } from '../shared/GenericFunctions';
 
 export class OvhPrivateNetwork implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'OVH Private Network',
 		name: 'ovhPrivateNetwork',
-		icon: 'file:ovh.svg',
+		icon: { light: 'file:ovh.svg', dark: 'file:ovh.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -23,6 +22,7 @@ export class OvhPrivateNetwork implements INodeType {
 		defaults: {
 			name: 'OVH Private Network',
 		},
+		usableAsTool: true,
 		inputs: [NodeConnectionType.Main],
 		outputs: [NodeConnectionType.Main],
 		credentials: [
@@ -801,16 +801,7 @@ export class OvhPrivateNetwork implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
-		const returnData: IDataObject[] = [];
-		const credentials = await this.getCredentials('ovhApi');
-
-		const applicationKey = credentials.applicationKey as string;
-		const applicationSecret = credentials.applicationSecret as string;
-		const consumerKey = credentials.consumerKey as string;
-		const endpoint = credentials.endpoint as string;
-
-		// Use the endpoint directly from credentials (it's already the full URL)
-		const baseURL = endpoint;
+		const returnData: INodeExecutionData[] = [];
 
 		for (let i = 0; i < items.length; i++) {
 			try {
@@ -994,65 +985,28 @@ export class OvhPrivateNetwork implements INodeType {
 					}
 				}
 
-				// Construct full URL
-				const timestamp = Math.floor(Date.now() / 1000);
-				const queryString =
-					Object.keys(qs).length > 0
-						? '?' +
-						  Object.keys(qs)
-								.map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(qs[key] as string)}`)
-								.join('&')
-						: '';
-				const url = baseURL + path + queryString;
-
-				// Create signature
-				let bodyForSignature = '';
-				if (method !== 'GET' && method !== 'DELETE' && Object.keys(body).length > 0) {
-					bodyForSignature = JSON.stringify(body).replace(/[\u0080-\uFFFF]/g, (m) => {
-						return '\\u' + ('0000' + m.charCodeAt(0).toString(16)).slice(-4);
-					});
-				}
-
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					url,
-					bodyForSignature,
-					timestamp,
-				];
-
-				const signature =
-					'$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				// Prepare request options
-				const options: IRequestOptions = {
-					method,
-					url,
-					headers: {
-						'X-Ovh-Application': applicationKey,
-						'X-Ovh-Timestamp': timestamp.toString(),
-						'X-Ovh-Signature': signature,
-						'X-Ovh-Consumer': consumerKey,
-						'Content-Type': 'application/json',
-					},
-					body: method !== 'GET' && method !== 'DELETE' ? body : undefined,
-					json: true,
-				};
-
-				const responseData = await this.helpers.request(options);
+				const responseData = await ovhApiRequest(this, method, path, body, qs);
 
 				// Handle array responses
 				if (Array.isArray(responseData)) {
 					responseData.forEach((item) => {
 						if (typeof item === 'string' || typeof item === 'number') {
-							returnData.push({ value: item, resource, operation });
+							returnData.push({
+								json: { value: item, resource, operation },
+								pairedItem: { item: i },
+							});
 						} else {
-							returnData.push({ ...item, resource, operation });
+							returnData.push({
+								json: { ...item, resource, operation },
+								pairedItem: { item: i },
+							});
 						}
 					});
 				} else {
-					returnData.push(responseData || { resource, operation });
+					returnData.push({
+						json: (responseData as IDataObject) ?? { resource, operation },
+						pairedItem: { item: i },
+					});
 				}
 
 			} catch (error) {
@@ -1066,6 +1020,6 @@ export class OvhPrivateNetwork implements INodeType {
 			}
 		}
 
-		return [this.helpers.returnJsonArray(returnData)];
+		return [returnData];
 	}
 }

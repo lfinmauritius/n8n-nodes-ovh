@@ -7,13 +7,28 @@ import {
 	INodeTypeDescription,
 	NodeOperationError,
 	NodeConnectionType,
+	IDataObject,
+	IHttpRequestMethods,
 } from 'n8n-workflow';
+import { ovhApiRequest, OvhContext } from '../shared/GenericFunctions';
+
+/**
+ * Removes a cart created only to read the catalog. Failures are not worth
+ * surfacing: OVH expires unused carts on its own.
+ */
+async function deleteCart(context: OvhContext, cartId: string): Promise<void> {
+	try {
+		await ovhApiRequest(context, 'DELETE', `/order/cart/${cartId}`);
+	} catch {
+		// The cart expires by itself, so a failed cleanup is not an error
+	}
+}
 
 export class OvhOrder implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'OVH Order',
 		name: 'ovhOrder',
-		icon: 'file:ovh.svg',
+		icon: { light: 'file:ovh.svg', dark: 'file:ovh.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -21,6 +36,7 @@ export class OvhOrder implements INodeType {
 		defaults: {
 			name: 'OVH Order',
 		},
+		usableAsTool: true,
 		inputs: [NodeConnectionType.Main],
 		outputs: [NodeConnectionType.Main],
 		credentials: [
@@ -294,6 +310,46 @@ export class OvhOrder implements INodeType {
 				default: '',
 				placeholder: 'example.com',
 				description: 'The domain name to check availability for',
+			},
+			{
+				displayName: 'OVH Subsidiary',
+				name: 'ovhSubsidiary',
+				type: 'options',
+				required: true,
+				displayOptions: {
+					show: {
+						resource: ['domainCheck'],
+						operation: ['checkAvailability'],
+					},
+				},
+				options: [
+					{ name: 'Asia', value: 'ASIA' },
+					{ name: 'Australia', value: 'AU' },
+					{ name: 'Canada (English)', value: 'CA' },
+					{ name: 'Czech Republic', value: 'CZ' },
+					{ name: 'Finland', value: 'FI' },
+					{ name: 'France', value: 'FR' },
+					{ name: 'Germany', value: 'DE' },
+					{ name: 'Great Britain', value: 'GB' },
+					{ name: 'India', value: 'IN' },
+					{ name: 'Ireland', value: 'IE' },
+					{ name: 'Italy', value: 'IT' },
+					{ name: 'Lithuania', value: 'LT' },
+					{ name: 'Morocco', value: 'MA' },
+					{ name: 'Netherlands', value: 'NL' },
+					{ name: 'Poland', value: 'PL' },
+					{ name: 'Portugal', value: 'PT' },
+					{ name: 'Quebec', value: 'QC' },
+					{ name: 'Senegal', value: 'SN' },
+					{ name: 'Singapore', value: 'SG' },
+					{ name: 'Spain', value: 'ES' },
+					{ name: 'Tunisia', value: 'TN' },
+					{ name: 'United States', value: 'US' },
+					{ name: 'World', value: 'WE' },
+					{ name: 'World (Spanish)', value: 'WS' },
+				],
+				default: 'FR',
+				description: 'OVH subsidiary the availability and prices are returned for',
 			},
 			{
 				displayName: 'OVH Subsidiary',
@@ -822,357 +878,158 @@ export class OvhOrder implements INodeType {
 		loadOptions: {
 			async getProductPlans(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const returnData: INodePropertyOptions[] = [];
-				
+
+				let productType: string;
 				try {
-					let productType: string;
+					productType = (this.getNodeParameter('productType') as string).trim();
+				} catch {
+					return [{ name: 'Please Select a Product Type First', value: '' }];
+				}
+
+				if (productType === '') {
+					return [{ name: 'Please Select a Product Type First', value: '' }];
+				}
+
+				const subsidiary = (this.getNodeParameter('ovhSubsidiary', 'FR') as string) || 'FR';
+
+				if (productType === 'vps') {
+					const catalog = (await ovhApiRequest(
+						this,
+						'GET',
+						`/order/catalog/public/vps?ovhSubsidiary=${encodeURIComponent(subsidiary)}`,
+					)) as IDataObject;
+
+					for (const plan of (catalog.plans as IDataObject[]) ?? []) {
+						const planCode = (plan.planCode as string) ?? '';
+						if (planCode === '') continue;
+
+						const displayName =
+							(plan.invoiceName as string) || (plan.productName as string) || planCode;
+
+						let enhancedName = displayName;
+						const vpsMatch = planCode.match(/^vps([a-z]+)-(\d+)-(\d+)-(\d+)$/);
+						if (vpsMatch) {
+							const [, tier, vcpu, ram, storage] = vpsMatch;
+							const tierName = tier.charAt(0).toUpperCase() + tier.slice(1);
+							enhancedName = `VPS ${tierName} - ${vcpu} vCore, ${ram}GB RAM, ${storage}GB SSD`;
+						} else if (displayName !== planCode) {
+							enhancedName = `VPS - ${displayName}`;
+						} else {
+							enhancedName = displayName
+								.replace(/^vps[-_]?/i, 'VPS ')
+								.replace(/[-_]/g, ' ')
+								.replace(/\w/g, (c: string) => c.toUpperCase());
+						}
+
+						returnData.push({ name: enhancedName, value: planCode });
+					}
+				} else {
+					const cart = (await ovhApiRequest(this, 'POST', '/order/cart', {
+						ovhSubsidiary: subsidiary,
+					})) as IDataObject;
+					const cartId = cart.cartId as string;
+
 					try {
-						productType = this.getNodeParameter('productType') as string;
-					} catch (error) {
-						return [{
-							name: 'Please Select a Product Type First',
-							value: '',
-						}];
-					}
-					
-					if (!productType || productType.trim() === '') {
-						return [{
-							name: 'Please Select a Product Type First',
-							value: '',
-						}];
-					}
-					
-					console.log(`DEBUG: getProductPlans called for productType: "${productType}"`);
-					
+						const products = (await ovhApiRequest(
+							this,
+							'GET',
+							`/order/cart/${cartId}/${productType}`,
+						)) as Array<string | IDataObject>;
 
-					const credentials = await this.getCredentials('ovhApi');
-					const endpoint = credentials.endpoint as string;
-					const applicationKey = credentials.applicationKey as string;
-					const applicationSecret = credentials.applicationSecret as string;
-					const consumerKey = credentials.consumerKey as string;
+						for (const product of products ?? []) {
+							let planCode = '';
+							let displayName = '';
 
-					const crypto = require('crypto');
-
-					const subsidiary = 'FR'; // Default to FR for now
-
-					if (productType === 'vps') {
-						try {
-							const catalogTimestamp = Math.round(Date.now() / 1000);
-							const catalogPath = `/order/catalog/public/vps?ovhSubsidiary=${subsidiary}`;
-							const catalogMethod = 'GET';
-							
-							const catalogToSign = applicationSecret + '+' + consumerKey + '+' + catalogMethod + '+' + endpoint + catalogPath + '++' + catalogTimestamp;
-							const catalogHash = crypto.createHash('sha1').update(catalogToSign).digest('hex');
-							const catalogSig = '$1$' + catalogHash;
-							
-							const catalogOptions: any = {
-								method: catalogMethod,
-								url: endpoint + catalogPath,
-								headers: {
-									'X-Ovh-Application': applicationKey,
-									'X-Ovh-Timestamp': catalogTimestamp.toString(),
-									'X-Ovh-Signature': catalogSig,
-									'X-Ovh-Consumer': consumerKey,
-								},
-								json: true,
-							};
-							
-							const catalog = await this.helpers.httpRequest(catalogOptions);
-							
-							if (catalog && catalog.plans && Array.isArray(catalog.plans)) {
-								for (const plan of catalog.plans) {
-									const planCode = plan.planCode || '';
-									const displayName = plan.invoiceName || plan.productName || planCode;
-									
-									if (!planCode) continue;
-									
-									let enhancedName = displayName;
-									const vpsMatch = planCode.match(/^vps([a-z]+)-(\d+)-(\d+)-(\d+)$/);
-									if (vpsMatch) {
-										const [, tier, vcpu, ram, storage] = vpsMatch;
-										const tierName = tier.charAt(0).toUpperCase() + tier.slice(1);
-										enhancedName = `VPS ${tierName} - ${vcpu} vCore, ${ram}GB RAM, ${storage}GB SSD`;
-									} else if (displayName !== planCode) {
-										enhancedName = `VPS - ${displayName}`;
-									} else {
-										enhancedName = displayName.replace(/^vps[-_]?/i, 'VPS ').replace(/[-_]/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
-									}
-									
-									returnData.push({
-										name: enhancedName,
-										value: planCode,
-									});
+							if (typeof product === 'string') {
+								planCode = product;
+								if (productType === 'cloud') {
+									displayName = product
+										.replace(/^project\./, 'Public Cloud - ')
+										.replace(/\./g, ' ')
+										.replace(/\w/g, (c: string) => c.toUpperCase());
+								} else if (productType === 'domain') {
+									displayName = product.toUpperCase();
+								} else {
+									displayName = product
+										.replace(/[-_]/g, ' ')
+										.replace(/\w/g, (c: string) => c.toUpperCase());
 								}
+							} else {
+								planCode = (product.planCode as string) ?? (product.productId as string) ?? '';
+								displayName =
+									(product.productName as string) ??
+									(product.description as string) ??
+									planCode;
 							}
-						} catch (catalogError) {
-							// VPS catalog failed, return empty for now
+
+							if (planCode !== '') {
+								returnData.push({ name: displayName, value: planCode });
+							}
 						}
-					} else {
-						// For other product types (domain, cloud, etc), try cart API for plan codes
-						try {
-							// Create temporary cart to get available plans
-							const timestamp = Math.round(Date.now() / 1000);
-							const createCartPath = '/order/cart';
-							const method = 'POST';
-							const body = JSON.stringify({
-								ovhSubsidiary: subsidiary,
-							});
-
-							const toSign = applicationSecret + '+' + consumerKey + '+' + method + '+' + endpoint + createCartPath + '+' + body + '+' + timestamp;
-							const hash = crypto.createHash('sha1').update(toSign).digest('hex');
-							const sig = '$1$' + hash;
-
-							const createCartOptions: any = {
-								method,
-								url: endpoint + createCartPath,
-								headers: {
-									'X-Ovh-Application': applicationKey,
-									'X-Ovh-Timestamp': timestamp.toString(),
-									'X-Ovh-Signature': sig,
-									'X-Ovh-Consumer': consumerKey,
-									'Content-Type': 'application/json',
-								},
-								body: JSON.parse(body),
-								json: true,
-							};
-
-							const cartResponse = await this.helpers.httpRequest(createCartOptions);
-							const cartId = cartResponse.cartId;
-
-							// Get available products for this cart
-							const getProductsTimestamp = Math.round(Date.now() / 1000);
-							const getProductsPath = `/order/cart/${cartId}/${productType}`;
-							const getMethod = 'GET';
-
-							const getToSign = applicationSecret + '+' + consumerKey + '+' + getMethod + '+' + endpoint + getProductsPath + '++' + getProductsTimestamp;
-							const getHash = crypto.createHash('sha1').update(getToSign).digest('hex');
-							const getSig = '$1$' + getHash;
-
-							const getProductsOptions: any = {
-								method: getMethod,
-								url: endpoint + getProductsPath,
-								headers: {
-									'X-Ovh-Application': applicationKey,
-									'X-Ovh-Timestamp': getProductsTimestamp.toString(),
-									'X-Ovh-Signature': getSig,
-									'X-Ovh-Consumer': consumerKey,
-									'Content-Type': 'application/json',
-								},
-								json: true,
-							};
-
-							const products = await this.helpers.httpRequest(getProductsOptions);
-							
-							if (Array.isArray(products)) {
-								for (const product of products) {
-									let planCode = '';
-									let displayName = '';
-									
-									if (typeof product === 'string') {
-										planCode = product;
-										if (productType === 'cloud') {
-											displayName = product.replace(/^project\./, 'Public Cloud - ').replace(/\./g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
-										} else if (productType === 'domain') {
-											displayName = product.toUpperCase();
-										} else {
-											displayName = product.replace(/[-_]/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
-										}
-									} else {
-										planCode = product.planCode || product.productId || product;
-										displayName = product.productName || product.description || planCode;
-									}
-									
-									if (planCode) {
-										returnData.push({
-											name: displayName,
-											value: planCode,
-										});
-									}
-								}
-							}
-
-							// Clean up - delete the temporary cart
-							try {
-								const deleteTimestamp = Math.round(Date.now() / 1000);
-								const deletePath = `/order/cart/${cartId}`;
-								const deleteMethod = 'DELETE';
-
-								const deleteToSign = applicationSecret + '+' + consumerKey + '+' + deleteMethod + '+' + endpoint + deletePath + '++' + deleteTimestamp;
-								const deleteHash = crypto.createHash('sha1').update(deleteToSign).digest('hex');
-								const deleteSig = '$1$' + deleteHash;
-
-								const deleteOptions: any = {
-									method: deleteMethod,
-									url: endpoint + deletePath,
-									headers: {
-										'X-Ovh-Application': applicationKey,
-										'X-Ovh-Timestamp': deleteTimestamp.toString(),
-										'X-Ovh-Signature': deleteSig,
-										'X-Ovh-Consumer': consumerKey,
-									},
-									json: true,
-								};
-
-								await this.helpers.httpRequest(deleteOptions);
-							} catch (deleteError) {
-								// Ignore cleanup errors
-							}
-						} catch (cartError) {
-							// Cart API failed for other product types
-						}
+					} finally {
+						await deleteCart(this, cartId);
 					}
-
-
-				} catch (error) {
-					console.error('Error in getProductPlans:', error);
-					return [{
-						name: 'Error Loading Plans',
-						value: '',
-					}];
 				}
 
-				// Handle empty results
 				if (returnData.length === 0) {
-					return [{
-						name: 'No Plans Available for This Product Type',
-						value: '',
-					}];
+					return [{ name: 'No Plans Available for This Product Type', value: '' }];
 				}
 
-				// Remove duplicates based on both name and value (plan code), keeping unique combinations
 				const seenPlans = new Set<string>();
-				const uniquePlans = returnData.filter(plan => {
-					const planKey = `${plan.name || ''}|${plan.value || ''}`;
-					if (seenPlans.has(planKey)) {
-						return false;
-					}
-					seenPlans.add(planKey);
-					return true;
-				});
-
-				return uniquePlans.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+				return returnData
+					.filter((plan) => {
+						const planKey = `${plan.name ?? ''}|${plan.value ?? ''}`;
+						if (seenPlans.has(planKey)) return false;
+						seenPlans.add(planKey);
+						return true;
+					})
+					.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
 			},
 
 			async getProductConfigurations(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const returnData: INodePropertyOptions[] = [];
-				
+
+				let productType: string;
+				let planCode: string;
 				try {
-					let productType: string;
-					let planCode: string;
-					
-					try {
-						productType = this.getNodeParameter('productType') as string;
-						planCode = this.getNodeParameter('productConfig.planCode') as string;
-					} catch (error) {
-						return returnData;
-					}
-					
-					if (!productType || !planCode) {
-						return returnData;
-					}
+					productType = this.getNodeParameter('productType') as string;
+					planCode = this.getNodeParameter('productConfig.planCode') as string;
+				} catch {
+					return returnData;
+				}
 
-					const credentials = await this.getCredentials('ovhApi');
-					const endpoint = credentials.endpoint as string;
-					const applicationKey = credentials.applicationKey as string;
-					const applicationSecret = credentials.applicationSecret as string;
-					const consumerKey = credentials.consumerKey as string;
+				if (!productType || !planCode) {
+					return returnData;
+				}
 
-					// Create a temporary cart
-					const timestamp = Math.round(Date.now() / 1000);
-					const createCartPath = '/order/cart';
-					const method = 'POST';
-					const body = JSON.stringify({ ovhSubsidiary: 'FR' });
+				const subsidiary = (this.getNodeParameter('ovhSubsidiary', 'FR') as string) || 'FR';
 
-					const toSign = applicationSecret + '+' + consumerKey + '+' + method + '+' + endpoint + createCartPath + '+' + body + '+' + timestamp;
-					const crypto = require('crypto');
-					const hash = crypto.createHash('sha1').update(toSign).digest('hex');
-					const sig = '$1$' + hash;
+				const cart = (await ovhApiRequest(this, 'POST', '/order/cart', {
+					ovhSubsidiary: subsidiary,
+				})) as IDataObject;
+				const cartId = cart.cartId as string;
 
-					const createCartOptions: any = {
-						method,
-						url: endpoint + createCartPath,
-						headers: {
-							'X-Ovh-Application': applicationKey,
-							'X-Ovh-Timestamp': timestamp.toString(),
-							'X-Ovh-Signature': sig,
-							'X-Ovh-Consumer': consumerKey,
-							'Content-Type': 'application/json',
-						},
-						body: JSON.parse(body),
-						json: true,
-					};
+				try {
+					const configurations = (await ovhApiRequest(
+						this,
+						'POST',
+						`/order/cart/${cartId}/${productType}/options`,
+						{ planCode },
+					)) as Array<IDataObject | string>;
 
-					const cartResponse = await this.helpers.httpRequest(createCartOptions);
-					const cartId = cartResponse.cartId;
-
-					// Get configuration requirements for this product
-					const getConfigTimestamp = Math.round(Date.now() / 1000);
-					const getConfigPath = `/order/cart/${cartId}/${productType}/options`;
-					const getConfigBody = JSON.stringify({ planCode });
-					const getMethod = 'POST';
-
-					const getToSign = applicationSecret + '+' + consumerKey + '+' + getMethod + '+' + endpoint + getConfigPath + '+' + getConfigBody + '+' + getConfigTimestamp;
-					const getHash = crypto.createHash('sha1').update(getToSign).digest('hex');
-					const getSig = '$1$' + getHash;
-
-					const getConfigOptions: any = {
-						method: getMethod,
-						url: endpoint + getConfigPath,
-						headers: {
-							'X-Ovh-Application': applicationKey,
-							'X-Ovh-Timestamp': getConfigTimestamp.toString(),
-							'X-Ovh-Signature': getSig,
-							'X-Ovh-Consumer': consumerKey,
-							'Content-Type': 'application/json',
-						},
-						body: JSON.parse(getConfigBody),
-						json: true,
-					};
-
-					try {
-						const configurations = await this.helpers.httpRequest(getConfigOptions);
-						
-						if (Array.isArray(configurations)) {
-							for (const config of configurations) {
-								returnData.push({
-									name: config.label || config.name || config,
-									value: config.value || config,
-									description: config.description || undefined,
-								});
-							}
+					for (const config of configurations ?? []) {
+						if (typeof config === 'string') {
+							returnData.push({ name: config, value: config });
+						} else {
+							returnData.push({
+								name: ((config.label ?? config.name ?? config.value) as string) ?? '',
+								value: (config.value as string) ?? '',
+								description: (config.description as string) || undefined,
+							});
 						}
-					} catch (error) {
-						console.error('Error loading configurations:', error);
 					}
-
-					// Clean up - delete the temporary cart
-					const deleteTimestamp = Math.round(Date.now() / 1000);
-					const deletePath = `/order/cart/${cartId}`;
-					const deleteMethod = 'DELETE';
-
-					const deleteToSign = applicationSecret + '+' + consumerKey + '+' + deleteMethod + '+' + endpoint + deletePath + '++' + deleteTimestamp;
-					const deleteHash = crypto.createHash('sha1').update(deleteToSign).digest('hex');
-					const deleteSig = '$1$' + deleteHash;
-
-					const deleteOptions: any = {
-						method: deleteMethod,
-						url: endpoint + deletePath,
-						headers: {
-							'X-Ovh-Application': applicationKey,
-							'X-Ovh-Timestamp': deleteTimestamp.toString(),
-							'X-Ovh-Signature': deleteSig,
-							'X-Ovh-Consumer': consumerKey,
-						},
-						json: true,
-					};
-
-					try {
-						await this.helpers.httpRequest(deleteOptions);
-					} catch (error) {
-						// Ignore deletion errors
-					}
-
-				} catch (error) {
-					console.error('Error in getProductConfigurations:', error);
+				} finally {
+					await deleteCart(this, cartId);
 				}
 
 				return returnData;
@@ -1183,24 +1040,19 @@ export class OvhOrder implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
-		const credentials = await this.getCredentials('ovhApi');
-
-		const applicationKey = credentials.applicationKey as string;
-		const applicationSecret = credentials.applicationSecret as string;
-		const consumerKey = credentials.consumerKey as string;
-		const endpoint = credentials.endpoint as string;
-
-		// Use the endpoint directly from credentials (it's already the full URL)
-		const baseUrl = endpoint;
 
 		for (let i = 0; i < items.length; i++) {
+			// Set when an operation needs a throwaway cart that must be cleaned up
+			let tempCartId: string | undefined;
+
 			try {
 				const resource = this.getNodeParameter('resource', i) as string;
 				const operation = this.getNodeParameter('operation', i) as string;
 
-				let method = 'GET';
+				let method: IHttpRequestMethods = 'GET';
 				let path = '';
-				let body: any = {};
+				// The order API mixes scalars, arrays and nested objects in bodies
+							let body: any = {};
 
 				if (resource === 'cart') {
 					if (operation === 'create') {
@@ -1298,12 +1150,9 @@ export class OvhOrder implements INodeType {
 								throw new NodeOperationError(this.getNode(), `Plan Code is required for VPS products. Please select a plan code from the dropdown.`, { itemIndex: i });
 							}
 							
-							console.log(`DEBUG: About to use planCode for VPS: "${vpsConfig.planCode}"`);
-							console.log(`DEBUG: Full vpsConfig:`, JSON.stringify(vpsConfig, null, 2));
 							
 							// Add basic required fields
 							body.planCode = vpsConfig.planCode;
-							console.log(`DEBUG: VPS Body planCode set to: "${body.planCode}"`);
 							
 							body.quantity = vpsConfig.quantity !== undefined ? vpsConfig.quantity : 1;
 							body.duration = vpsConfig.duration || 'P1M';
@@ -1364,12 +1213,9 @@ export class OvhOrder implements INodeType {
 								throw new NodeOperationError(this.getNode(), `Plan Code is required for ${productType} products. Please select a plan code from the dropdown.`, { itemIndex: i });
 							}
 							
-							console.log(`DEBUG: About to use planCode for ${productType}: "${productConfig.planCode}"`);
-							console.log(`DEBUG: Full productConfig:`, JSON.stringify(productConfig, null, 2));
 							
 							// Add basic required fields
 							body.planCode = productConfig.planCode;
-							console.log(`DEBUG: Body planCode set to: "${body.planCode}"`);
 							
 							body.quantity = productConfig.quantity !== undefined ? productConfig.quantity : 1;
 							
@@ -1381,12 +1227,9 @@ export class OvhOrder implements INodeType {
 							if (productType === 'domain' && productConfig.pricingMode) {
 								// Domain: use domain-specific pricing modes (create-default, transfer-default, etc.)
 								body.pricingMode = productConfig.pricingMode;
-								console.log(`DEBUG: Domain using pricing mode: "${productConfig.pricingMode}"`);
-								console.log(`DEBUG: Full body before request:`, JSON.stringify(body, null, 2));
 							} else if (productType !== 'domain' && productConfig.pricingMode) {
 								// Other products: use generic pricing modes
 								body.pricingMode = productConfig.pricingMode;
-								console.log(`DEBUG: ${productType} using pricing mode: "${productConfig.pricingMode}"`);
 							}
 							
 							// Add configuration options
@@ -1404,9 +1247,6 @@ export class OvhOrder implements INodeType {
 						}
 						
 						// Log the request body for debugging
-						console.log('Cart Item Add - Product Type:', productType);
-						console.log('Cart Item Add - Request Path:', path);
-						console.log('Cart Item Add - Request Body:', JSON.stringify(body, null, 2));
 					} else if (operation === 'getAll') {
 						method = 'GET';
 						path = `/order/cart/${cartId}/item`;
@@ -1446,129 +1286,26 @@ export class OvhOrder implements INodeType {
 				} else if (resource === 'domainCheck') {
 					if (operation === 'checkAvailability') {
 						const domainName = this.getNodeParameter('domainNameCheck', i) as string;
-						
-						// First, create a temporary cart to check domain availability
-						const createTimestamp = Math.round(Date.now() / 1000);
-						const createCartPath = '/order/cart';
-						const createMethod = 'POST';
-						const createBody = JSON.stringify({ ovhSubsidiary: 'FR' });
-						
-						const createToSign = applicationSecret + '+' + consumerKey + '+' + createMethod + '+' + baseUrl + createCartPath + '+' + createBody + '+' + createTimestamp;
-						const crypto = require('crypto');
-						const createHash = crypto.createHash('sha1').update(createToSign).digest('hex');
-						const createSig = '$1$' + createHash;
-						
-						const createCartOptions: any = {
-							method: createMethod,
-							url: baseUrl + createCartPath,
-							headers: {
-								'X-Ovh-Application': applicationKey,
-								'X-Ovh-Timestamp': createTimestamp.toString(),
-								'X-Ovh-Signature': createSig,
-								'X-Ovh-Consumer': consumerKey,
-								'Content-Type': 'application/json',
-							},
-							body: JSON.parse(createBody),
-							json: true,
-						};
-						
-						const cartResponse = await this.helpers.httpRequest(createCartOptions);
-						const tempCartId = cartResponse.cartId;
-						
-						// Check domain availability
+						const ovhSubsidiary = this.getNodeParameter('ovhSubsidiary', i, 'FR') as string;
+
+						// Availability (and its pricing) is only exposed through a cart, so a
+						// throwaway cart is created in the caller's subsidiary to read it.
+						const tempCart = (await ovhApiRequest(this, 'POST', '/order/cart', {
+							ovhSubsidiary,
+						})) as IDataObject;
+						tempCartId = tempCart.cartId as string;
+
 						method = 'GET';
 						path = `/order/cart/${tempCartId}/domain?domain=${encodeURIComponent(domainName)}`;
-						
-						// Clean up - delete the temporary cart after checking
-						const deleteTimestamp = Math.round(Date.now() / 1000);
-						const deletePath = `/order/cart/${tempCartId}`;
-						const deleteMethod = 'DELETE';
-						
-						const deleteToSign = applicationSecret + '+' + consumerKey + '+' + deleteMethod + '+' + baseUrl + deletePath + '++' + deleteTimestamp;
-						const deleteHash = crypto.createHash('sha1').update(deleteToSign).digest('hex');
-						const deleteSig = '$1$' + deleteHash;
-						
-						const deleteOptions: any = {
-							method: deleteMethod,
-							url: baseUrl + deletePath,
-							headers: {
-								'X-Ovh-Application': applicationKey,
-								'X-Ovh-Timestamp': deleteTimestamp.toString(),
-								'X-Ovh-Signature': deleteSig,
-								'X-Ovh-Consumer': consumerKey,
-							},
-							json: true,
-						};
-						
-						// Schedule cleanup for after the check
-						setTimeout(async () => {
-							try {
-								await this.helpers.httpRequest(deleteOptions);
-							} catch (error) {
-								// Ignore cleanup errors
-							}
-						}, 1000);
 					}
 				}
 
-				const timestamp = Math.round(Date.now() / 1000);
-
-				// For signature: empty string for GET/DELETE or POST without body, JSON string otherwise
-				let bodyForSignature = '';
-				if (method !== 'GET' && method !== 'DELETE' && Object.keys(body).length > 0) {
-					bodyForSignature = JSON.stringify(body);
-				}
-				
-				const toSign =
-					applicationSecret +
-					'+' +
-					consumerKey +
-					'+' +
-					method +
-					'+' +
-					baseUrl +
-					path +
-					'+' +
-					bodyForSignature +
-					'+' +
-					timestamp;
-
-				const crypto = require('crypto');
-				const hash = crypto.createHash('sha1').update(toSign).digest('hex');
-				const sig = '$1$' + hash;
-
-				const options: any = {
-					method,
-					url: baseUrl + path,
-					headers: {
-						'X-Ovh-Application': applicationKey,
-						'X-Ovh-Timestamp': timestamp.toString(),
-						'X-Ovh-Signature': sig,
-						'X-Ovh-Consumer': consumerKey,
-						'Content-Type': 'application/json',
-					},
-					json: true,
-				};
-
-				if (method !== 'GET' && method !== 'DELETE' && Object.keys(body).length > 0) {
-					options.body = body;
-				}
-
-				console.log(`DEBUG: About to make HTTP request to OVH API`);
-				console.log(`DEBUG: Method: ${method}`);
-				console.log(`DEBUG: Path: ${path}`);
-				console.log(`DEBUG: Full URL: ${options.url}`);
-				console.log(`DEBUG: Request body:`, JSON.stringify(body, null, 2));
-				if (body && body.planCode) {
-					console.log(`DEBUG: Plan Code being sent to API: "${body.planCode}"`);
-				}
-
 				try {
-					const response = await this.helpers.httpRequest(options);
+					const response = await ovhApiRequest(this, method, path, body);
 
 					// Handle empty responses (like 204 No Content from assign operation)
-					const jsonResponse = response || { success: true, operation: operation, resource: resource };
-					
+					const jsonResponse = response || { success: true, operation, resource };
+
 					returnData.push({
 						json: jsonResponse,
 						pairedItem: { item: i },
@@ -1593,16 +1330,11 @@ export class OvhOrder implements INodeType {
 					
 					// Add request details for debugging
 					errorDetails.request = {
-						method: method,
-						url: baseUrl + path,
-						body: body,
+						method,
+						path,
+						body,
 					};
-					
-					console.error('OVH API Error Details:', {
-						message: errorMessage,
-						details: errorDetails,
-					});
-					
+
 					// Re-throw with enhanced error message
 					const enhancedError = new Error(`OVH API Error: ${errorMessage}${errorDetails.apiResponse ? ` | API Response: ${JSON.stringify(errorDetails.apiResponse)}` : ''}`);
 					enhancedError.cause = httpError;
@@ -1620,6 +1352,10 @@ export class OvhOrder implements INodeType {
 					continue;
 				}
 				throw new NodeOperationError(this.getNode(), error, { itemIndex: i });
+			} finally {
+				if (tempCartId !== undefined) {
+					await deleteCart(this, tempCartId);
+				}
 			}
 		}
 

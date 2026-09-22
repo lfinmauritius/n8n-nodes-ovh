@@ -5,19 +5,17 @@ import {
 	INodeTypeDescription,
 	IDataObject,
 	IHttpRequestMethods,
-	IRequestOptions,
-	IHttpRequestOptions,
 	ILoadOptionsFunctions,
 	INodePropertyOptions,
 } from 'n8n-workflow';
 import { NodeConnectionType, NodeOperationError } from 'n8n-workflow';
-import * as crypto from 'crypto';
+import { ovhApiRequest } from '../shared/GenericFunctions';
 
 export class OvhDomain implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'OVH Domain',
 		name: 'ovhDomain',
-		icon: 'file:ovh.svg',
+		icon: { light: 'file:ovh.svg', dark: 'file:ovh.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -25,6 +23,7 @@ export class OvhDomain implements INodeType {
 		defaults: {
 			name: 'OVH Domain',
 		},
+		usableAsTool: true,
 		inputs: [NodeConnectionType.Main],
 		outputs: [NodeConnectionType.Main],
 		credentials: [
@@ -625,251 +624,51 @@ export class OvhDomain implements INodeType {
 	methods = {
 		loadOptions: {
 			async getDomains(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-				const returnData: INodePropertyOptions[] = [];
-				
-				try {
-					const credentials = await this.getCredentials('ovhApi');
-					const endpoint = credentials.endpoint as string;
-					const applicationKey = credentials.applicationKey as string;
-					const applicationSecret = credentials.applicationSecret as string;
-					const consumerKey = credentials.consumerKey as string;
+				const domains = (await ovhApiRequest(this, 'GET', '/domain')) as string[];
 
-					const path = '/domain';
-					const method = 'GET';
-					const timestamp = Math.round(Date.now() / 1000);
-					const fullUrl = `${endpoint}${path}`;
-
-					// Generate signature
-					const signatureElements = [
-						applicationSecret,
-						consumerKey,
-						method,
-						fullUrl,
-						'',
-						timestamp,
-					];
-
-					const signature = '$1$' + crypto.createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-					const options: IRequestOptions = {
-						method,
-						url: fullUrl,
-						headers: {
-							'X-Ovh-Application': applicationKey,
-							'X-Ovh-Consumer': consumerKey,
-							'X-Ovh-Signature': signature,
-							'X-Ovh-Timestamp': timestamp.toString(),
-						},
-					};
-
-					let responseData = await this.helpers.request(options);
-
-					// Parse JSON manually for GET requests
-					if (typeof responseData === 'string') {
-						try {
-							responseData = JSON.parse(responseData);
-						} catch (error) {
-							// If JSON parsing fails, keep the original response
-						}
-					}
-
-					if (Array.isArray(responseData)) {
-						for (const domain of responseData) {
-							returnData.push({
-								name: domain,
-								value: domain,
-							});
-						}
-					}
-				} catch (error) {
-					// Return empty array on error
-					console.error('Error loading domains:', error);
-				}
-
-				return returnData;
+				return domains.map((domain) => ({ name: domain, value: domain }));
 			},
 
 			async getZones(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-				const returnData: INodePropertyOptions[] = [];
-				
-				try {
-					const credentials = await this.getCredentials('ovhApi');
-					const endpoint = credentials.endpoint as string;
-					const applicationKey = credentials.applicationKey as string;
-					const applicationSecret = credentials.applicationSecret as string;
-					const consumerKey = credentials.consumerKey as string;
+				const zones = (await ovhApiRequest(this, 'GET', '/domain/zone')) as string[];
 
-					const path = '/domain/zone';
-					const method = 'GET';
-					const timestamp = Math.round(Date.now() / 1000);
-					const fullUrl = `${endpoint}${path}`;
-
-					// Generate signature
-					const signatureElements = [
-						applicationSecret,
-						consumerKey,
-						method,
-						fullUrl,
-						'',
-						timestamp,
-					];
-
-					const signature = '$1$' + crypto.createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-					const options: IRequestOptions = {
-						method,
-						url: fullUrl,
-						headers: {
-							'X-Ovh-Application': applicationKey,
-							'X-Ovh-Consumer': consumerKey,
-							'X-Ovh-Signature': signature,
-							'X-Ovh-Timestamp': timestamp.toString(),
-						},
-					};
-
-					let responseData = await this.helpers.request(options);
-
-					// Parse JSON manually for GET requests
-					if (typeof responseData === 'string') {
-						try {
-							responseData = JSON.parse(responseData);
-						} catch (error) {
-							// If JSON parsing fails, keep the original response
-						}
-					}
-
-					if (Array.isArray(responseData)) {
-						for (const zone of responseData) {
-							returnData.push({
-								name: zone,
-								value: zone,
-							});
-						}
-					}
-				} catch (error) {
-					// Return empty array on error
-					console.error('Error loading zones:', error);
-				}
-
-				return returnData;
+				return zones.map((zone) => ({ name: zone, value: zone }));
 			},
 
 			async getRecordIds(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const returnData: INodePropertyOptions[] = [];
-				
-				try {
-					const zoneName = this.getNodeParameter('zoneName') as string;
-					if (!zoneName || zoneName.trim() === '') {
-						return returnData;
+
+				const zoneName = (this.getNodeParameter('zoneName') as string).trim();
+				if (zoneName === '') {
+					return returnData;
+				}
+
+				const recordIds = (await ovhApiRequest(
+					this,
+					'GET',
+					`/domain/zone/${zoneName}/record`,
+				)) as number[];
+
+				for (const recordId of recordIds) {
+					try {
+						const record = (await ovhApiRequest(
+							this,
+							'GET',
+							`/domain/zone/${zoneName}/record/${recordId}`,
+						)) as IDataObject;
+
+						const subdomain = (record.subDomain as string) || '@';
+						const type = (record.fieldType as string) || 'Unknown';
+						const target = (record.target as string) || '';
+
+						returnData.push({
+							name: `${subdomain} (${type}) -> ${target} [ID: ${recordId}]`,
+							value: recordId,
+						});
+					} catch {
+						// The record details are optional, the bare ID is still selectable
+						returnData.push({ name: `Record ID: ${recordId}`, value: recordId });
 					}
-
-					const credentials = await this.getCredentials('ovhApi');
-					const endpoint = credentials.endpoint as string;
-					const applicationKey = credentials.applicationKey as string;
-					const applicationSecret = credentials.applicationSecret as string;
-					const consumerKey = credentials.consumerKey as string;
-
-					const zoneNameTrimmed = zoneName.trim();
-					const path = `/domain/zone/${zoneNameTrimmed}/record`;
-					const method = 'GET';
-					const timestamp = Math.round(Date.now() / 1000);
-					const fullUrl = `${endpoint}${path}`;
-
-					// Generate signature
-					const signatureElements = [
-						applicationSecret,
-						consumerKey,
-						method,
-						fullUrl,
-						'',
-						timestamp,
-					];
-
-					const signature = '$1$' + crypto.createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-					const options: IRequestOptions = {
-						method,
-						url: fullUrl,
-						headers: {
-							'X-Ovh-Application': applicationKey,
-							'X-Ovh-Consumer': consumerKey,
-							'X-Ovh-Signature': signature,
-							'X-Ovh-Timestamp': timestamp.toString(),
-						},
-					};
-
-					let responseData = await this.helpers.request(options);
-
-					// Parse JSON manually for GET requests
-					if (typeof responseData === 'string') {
-						try {
-							responseData = JSON.parse(responseData);
-						} catch (error) {
-							// If JSON parsing fails, keep the original response
-						}
-					}
-
-					if (Array.isArray(responseData)) {
-						// For each record ID, fetch details to show more meaningful information
-						for (const recordId of responseData) {
-							try {
-								const detailPath = `/domain/zone/${zoneNameTrimmed}/record/${recordId}`;
-								const detailUrl = `${endpoint}${detailPath}`;
-								const detailTimestamp = Math.round(Date.now() / 1000);
-
-								const detailSignatureElements = [
-									applicationSecret,
-									consumerKey,
-									'GET',
-									detailUrl,
-									'',
-									detailTimestamp,
-								];
-
-								const detailSignature = '$1$' + crypto.createHash('sha1').update(detailSignatureElements.join('+')).digest('hex');
-
-								const detailOptions: IRequestOptions = {
-									method: 'GET',
-									url: detailUrl,
-									headers: {
-										'X-Ovh-Application': applicationKey,
-										'X-Ovh-Consumer': consumerKey,
-										'X-Ovh-Signature': detailSignature,
-										'X-Ovh-Timestamp': detailTimestamp.toString(),
-									},
-								};
-
-								let detailResponse = await this.helpers.request(detailOptions);
-
-								if (typeof detailResponse === 'string') {
-									try {
-										detailResponse = JSON.parse(detailResponse);
-									} catch (error) {
-										// If parsing fails, keep original
-									}
-								}
-
-								const record = detailResponse as any;
-								const subdomain = record.subDomain || '@';
-								const type = record.fieldType || 'Unknown';
-								const target = record.target || '';
-								
-								returnData.push({
-									name: `${subdomain} (${type}) -> ${target} [ID: ${recordId}]`,
-									value: recordId,
-								});
-							} catch (error) {
-								// If we can't get details, just show the ID
-								returnData.push({
-									name: `Record ID: ${recordId}`,
-									value: recordId,
-								});
-							}
-						}
-					}
-				} catch (error) {
-					// Return empty array on error
-					console.error('Error loading record IDs:', error);
 				}
 
 				return returnData;
@@ -877,75 +676,22 @@ export class OvhDomain implements INodeType {
 
 			async getNameservers(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const returnData: INodePropertyOptions[] = [];
-				
-				try {
-					const domainName = this.getNodeParameter('domainNameNS') as string;
-					if (!domainName || domainName.trim() === '') {
-						return returnData;
+
+				const domainName = (this.getNodeParameter('domainNameNS') as string).trim();
+				if (domainName === '') {
+					return returnData;
+				}
+
+				const domain = (await ovhApiRequest(this, 'GET', `/domain/${domainName}`)) as IDataObject;
+				const nameServers = domain.nameServers as IDataObject[] | undefined;
+
+				for (const nameServer of nameServers ?? []) {
+					if (nameServer.nameServer) {
+						returnData.push({
+							name: nameServer.nameServer as string,
+							value: nameServer.nameServer as string,
+						});
 					}
-
-					const credentials = await this.getCredentials('ovhApi');
-					const endpoint = credentials.endpoint as string;
-					const applicationKey = credentials.applicationKey as string;
-					const applicationSecret = credentials.applicationSecret as string;
-					const consumerKey = credentials.consumerKey as string;
-
-					const domainNameTrimmed = domainName.trim();
-					const path = `/domain/${domainNameTrimmed}`;
-					const method = 'GET';
-					const timestamp = Math.round(Date.now() / 1000);
-					const fullUrl = `${endpoint}${path}`;
-
-					// Generate signature
-					const signatureElements = [
-						applicationSecret,
-						consumerKey,
-						method,
-						fullUrl,
-						'',
-						timestamp,
-					];
-
-					const signature = '$1$' + crypto.createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-					const options: IRequestOptions = {
-						method,
-						url: fullUrl,
-						headers: {
-							'X-Ovh-Application': applicationKey,
-							'X-Ovh-Consumer': consumerKey,
-							'X-Ovh-Signature': signature,
-							'X-Ovh-Timestamp': timestamp.toString(),
-						},
-					};
-
-					let responseData = await this.helpers.request(options);
-
-					// Parse JSON manually for GET requests
-					if (typeof responseData === 'string') {
-						try {
-							responseData = JSON.parse(responseData);
-						} catch (error) {
-							// If JSON parsing fails, keep the original response
-						}
-					}
-
-					if (responseData && typeof responseData === 'object' && (responseData as any).nameServers) {
-						const nameServers = (responseData as any).nameServers;
-						if (Array.isArray(nameServers)) {
-							for (const ns of nameServers) {
-								if (ns && ns.nameServer) {
-									returnData.push({
-										name: ns.nameServer,
-										value: ns.nameServer,
-									});
-								}
-							}
-						}
-					}
-				} catch (error) {
-					// Return empty array on error
-					console.error('Error loading nameservers:', error);
 				}
 
 				return returnData;
@@ -953,113 +699,29 @@ export class OvhDomain implements INodeType {
 
 			async getContacts(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const returnData: INodePropertyOptions[] = [];
-				
-				try {
-					const credentials = await this.getCredentials('ovhApi');
-					const endpoint = credentials.endpoint as string;
-					const applicationKey = credentials.applicationKey as string;
-					const applicationSecret = credentials.applicationSecret as string;
-					const consumerKey = credentials.consumerKey as string;
 
-					const path = '/me/contact';
-					const method = 'GET';
-					const timestamp = Math.round(Date.now() / 1000);
-					const fullUrl = `${endpoint}${path}`;
+				const contactIds = (await ovhApiRequest(this, 'GET', '/me/contact')) as number[];
 
-					// Generate signature
-					const signatureElements = [
-						applicationSecret,
-						consumerKey,
-						method,
-						fullUrl,
-						'',
-						timestamp,
-					];
+				for (const contactId of contactIds) {
+					try {
+						const contact = (await ovhApiRequest(
+							this,
+							'GET',
+							`/me/contact/${contactId}`,
+						)) as IDataObject;
 
-					const signature = '$1$' + crypto.createHash('sha1').update(signatureElements.join('+')).digest('hex');
+						const name =
+							`${(contact.firstName as string) ?? ''} ${(contact.lastName as string) ?? ''}`.trim() ||
+							'Unknown';
 
-					const options: IRequestOptions = {
-						method,
-						url: fullUrl,
-						headers: {
-							'X-Ovh-Application': applicationKey,
-							'X-Ovh-Consumer': consumerKey,
-							'X-Ovh-Signature': signature,
-							'X-Ovh-Timestamp': timestamp.toString(),
-						},
-					};
-
-					let responseData = await this.helpers.request(options);
-
-					// Parse JSON manually for GET requests
-					if (typeof responseData === 'string') {
-						try {
-							responseData = JSON.parse(responseData);
-						} catch (error) {
-							// If JSON parsing fails, keep the original response
-						}
+						returnData.push({
+							name: `${name} (${(contact.email as string) ?? ''}) - ${contactId}`,
+							value: contactId,
+						});
+					} catch {
+						// The contact details are optional, the bare ID is still selectable
+						returnData.push({ name: `Contact ID: ${contactId}`, value: contactId });
 					}
-
-					if (Array.isArray(responseData)) {
-						// For each contact ID, fetch details to show more meaningful information
-						for (const contactId of responseData) {
-							try {
-								const detailPath = `/me/contact/${contactId}`;
-								const detailUrl = `${endpoint}${detailPath}`;
-								const detailTimestamp = Math.round(Date.now() / 1000);
-
-								const detailSignatureElements = [
-									applicationSecret,
-									consumerKey,
-									'GET',
-									detailUrl,
-									'',
-									detailTimestamp,
-								];
-
-								const detailSignature = '$1$' + crypto.createHash('sha1').update(detailSignatureElements.join('+')).digest('hex');
-
-								const detailOptions: IRequestOptions = {
-									method: 'GET',
-									url: detailUrl,
-									headers: {
-										'X-Ovh-Application': applicationKey,
-										'X-Ovh-Consumer': consumerKey,
-										'X-Ovh-Signature': detailSignature,
-										'X-Ovh-Timestamp': detailTimestamp.toString(),
-									},
-								};
-
-								let detailResponse = await this.helpers.request(detailOptions);
-
-								if (typeof detailResponse === 'string') {
-									try {
-										detailResponse = JSON.parse(detailResponse);
-									} catch (error) {
-										// If parsing fails, keep original
-									}
-								}
-
-								const contact = detailResponse as any;
-								const name = `${contact.firstName || ''} ${contact.lastName || ''}`.trim() || 'Unknown';
-								const email = contact.email || '';
-								
-								returnData.push({
-									name: `${name} (${email}) - ${contactId}`,
-									value: contactId,
-								});
-							} catch (error) {
-								// If we can't get details, just show the ID
-								returnData.push({
-									name: contactId,
-									value: contactId,
-								});
-							}
-						}
-					}
-				} catch (error) {
-					// Return empty array on error
-					console.error('Error loading contacts:', error);
 				}
 
 				return returnData;
@@ -1069,15 +731,9 @@ export class OvhDomain implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
-		const returnData: IDataObject[] = [];
+		const returnData: INodeExecutionData[] = [];
 		const resource = this.getNodeParameter('resource', 0) as string;
 		const operation = this.getNodeParameter('operation', 0) as string;
-
-		const credentials = await this.getCredentials('ovhApi');
-		const endpoint = credentials.endpoint as string;
-		const applicationKey = credentials.applicationKey as string;
-		const applicationSecret = credentials.applicationSecret as string;
-		const consumerKey = credentials.consumerKey as string;
 
 		for (let i = 0; i < items.length; i++) {
 			try {
@@ -1252,67 +908,7 @@ export class OvhDomain implements INodeType {
 					}
 				}
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}${path}`;
-
-				// Prepare body for signature exactly like official OVH SDK
-				let bodyForSignature = '';
-				if (method === 'POST' || method === 'PUT') {
-					if (Object.keys(body).length > 0) {
-						// Match official OVH SDK: JSON.stringify + unicode escaping
-						bodyForSignature = JSON.stringify(body).replace(/[\u0080-\uFFFF]/g, (m) => {
-							return '\\u' + ('0000' + m.charCodeAt(0).toString(16)).slice(-4);
-						});
-					}
-				}
-
-				// Generate signature exactly like official OVH SDK
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					bodyForSignature,
-					timestamp,
-				];
-
-				const signature =
-					'$1$' + crypto.createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				// Build headers - only add Content-Type for requests with body
-				const headers: any = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-				};
-
-				// Only add body and content-type for POST/PUT requests
-				if (method === 'POST' || method === 'PUT') {
-					if (Object.keys(body).length > 0) {
-						options.body = body;
-						options.json = true;
-						headers['Content-Type'] = 'application/json';
-					}
-				}
-
-				responseData = await this.helpers.request(options);
-
-				// Parse JSON manually for GET requests
-				if (method === 'GET' && typeof responseData === 'string') {
-					try {
-						responseData = JSON.parse(responseData);
-					} catch (error) {
-						// If JSON parsing fails, keep the original response
-					}
-				}
+				responseData = await ovhApiRequest(this, method, path, body);
 
 				// Special handling for contact get operation
 				if (
@@ -1368,50 +964,14 @@ export class OvhDomain implements INodeType {
 					// If we have a contact ID, fetch the detailed contact information
 					if (contactId) {
 						try {
-							const contactPath = `/me/contact/${contactId}`;
-							const contactUrl = `${endpoint}${contactPath}`;
-
-							// Generate signature for contact detail request
-							const contactTimestamp = Math.round(Date.now() / 1000);
-							const contactSignatureElements = [
-								applicationSecret,
-								consumerKey,
+							const details = (await ovhApiRequest(
+								this,
 								'GET',
-								contactUrl,
-								'',
-								contactTimestamp.toString(),
-							];
-							const contactSignature = crypto
-								.createHash('sha1')
-								.update(`$1$${contactSignatureElements.join('+')}`)
-								.digest('hex');
-
-							const contactOptions: IHttpRequestOptions = {
-								method: 'GET',
-								url: contactUrl,
-								headers: {
-									'X-Ovh-Application': applicationKey,
-									'X-Ovh-Consumer': consumerKey,
-									'X-Ovh-Signature': `$1$${contactSignature}`,
-									'X-Ovh-Timestamp': contactTimestamp.toString(),
-								},
-							};
-
-							const contactDetails = await this.helpers.request(contactOptions);
-							
-							// Parse JSON if needed
-							let parsedContactDetails = contactDetails;
-							if (typeof contactDetails === 'string') {
-								try {
-									parsedContactDetails = JSON.parse(contactDetails);
-								} catch (error) {
-									// If JSON parsing fails, keep the original response
-								}
-							}
+								`/me/contact/${contactId}`,
+							)) as IDataObject;
 
 							// Add the detailed contact information to the response
-							if (parsedContactDetails && typeof parsedContactDetails === 'object') {
-								const details = parsedContactDetails as any;
+							if (details) {
 								contactInfo.contactDetails = {
 									id: details.id,
 									firstName: details.firstName,
@@ -1471,43 +1031,11 @@ export class OvhDomain implements INodeType {
 					// For each record ID, fetch the detailed information
 					for (const recordId of responseData) {
 						try {
-							const detailPath = `/domain/zone/${zoneNameTrimmed}/record/${recordId}`;
-							const detailUrl = `${endpoint}${detailPath}`;
-
-							// Generate signature for detail request
-							const detailTimestamp = Math.round(Date.now() / 1000);
-							const detailSignatureElements = [
-								applicationSecret,
-								consumerKey,
+							const detailResponse = await ovhApiRequest(
+								this,
 								'GET',
-								detailUrl,
-								'',
-								detailTimestamp,
-							];
-							const detailSignature =
-								'$1$' + crypto.createHash('sha1').update(detailSignatureElements.join('+')).digest('hex');
-
-							const detailOptions: IRequestOptions = {
-								method: 'GET',
-								url: detailUrl,
-								headers: {
-									'X-Ovh-Application': applicationKey,
-									'X-Ovh-Consumer': consumerKey,
-									'X-Ovh-Signature': detailSignature,
-									'X-Ovh-Timestamp': detailTimestamp.toString(),
-								},
-							};
-
-							let detailResponse = await this.helpers.request(detailOptions);
-
-							// Parse JSON for detail response
-							if (typeof detailResponse === 'string') {
-								try {
-									detailResponse = JSON.parse(detailResponse);
-								} catch (error) {
-									// If parsing fails, keep original
-								}
-							}
+								`/domain/zone/${zoneNameTrimmed}/record/${recordId}`,
+							);
 
 							detailedRecords.push(detailResponse);
 						} catch (error) {
@@ -1529,7 +1057,7 @@ export class OvhDomain implements INodeType {
 					if (operation === 'getAll' && resource === 'domain') {
 						// For domain list, wrap each domain name in an object
 						responseData.forEach((domainName: string) => {
-							returnData.push({ json: { domain: domainName } });
+							returnData.push({ json: { domain: domainName }, pairedItem: { item: i } });
 						});
 					} else if (operation === 'getAll' && resource === 'nameserver') {
 						// For nameserver list, use the complete nameserver objects
@@ -1540,24 +1068,28 @@ export class OvhDomain implements INodeType {
 									id: nameserver.id,
 									nameServerType: nameserver.nameServerType,
 								},
+								pairedItem: { item: i },
 							});
 						});
 					} else {
 						// For other array operations, use the item directly
 						responseData.forEach((item) => {
 							if (typeof item === 'string' || typeof item === 'number') {
-								returnData.push({ json: { value: item } });
+								returnData.push({ json: { value: item }, pairedItem: { item: i } });
 							} else {
-								returnData.push({ json: item });
+								returnData.push({ json: item, pairedItem: { item: i } });
 							}
 						});
 					}
 				} else {
 					// Special handling for zone export which returns a string
 					if (operation === 'export' && resource === 'zone' && typeof responseData === 'string') {
-						returnData.push({ json: { zoneContent: responseData } });
+						returnData.push({ json: { zoneContent: responseData }, pairedItem: { item: i } });
 					} else {
-						returnData.push(responseData as IDataObject);
+						returnData.push({
+							json: responseData as IDataObject,
+							pairedItem: { item: i },
+						});
 					}
 				}
 			} catch (error) {
@@ -1571,6 +1103,6 @@ export class OvhDomain implements INodeType {
 			}
 		}
 
-		return [this.helpers.returnJsonArray(returnData)];
+		return [returnData];
 	}
 }

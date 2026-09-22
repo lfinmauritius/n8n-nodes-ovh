@@ -5,16 +5,15 @@ import {
 	INodeTypeDescription,
 	IDataObject,
 	IHttpRequestMethods,
-	IRequestOptions,
 } from 'n8n-workflow';
 import { NodeConnectionType, NodeOperationError } from 'n8n-workflow';
-import { createHash } from 'crypto';
+import { ovhApiRequest } from '../shared/GenericFunctions';
 
 export class OvhContainerRegistry implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'OVH Container Registry',
 		name: 'ovhContainerRegistry',
-		icon: 'file:ovh.svg',
+		icon: { light: 'file:ovh.svg', dark: 'file:ovh.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -22,6 +21,7 @@ export class OvhContainerRegistry implements INodeType {
 		defaults: {
 			name: 'OVH Container Registry',
 		},
+		usableAsTool: true,
 		inputs: [NodeConnectionType.Main],
 		outputs: [NodeConnectionType.Main],
 		credentials: [
@@ -353,15 +353,9 @@ export class OvhContainerRegistry implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
-		const returnData: IDataObject[] = [];
+		const returnData: INodeExecutionData[] = [];
 		const resource = this.getNodeParameter('resource', 0) as string;
 		const operation = this.getNodeParameter('operation', 0) as string;
-
-		const credentials = await this.getCredentials('ovhApi');
-		const endpoint = credentials.endpoint as string;
-		const applicationKey = credentials.applicationKey as string;
-		const applicationSecret = credentials.applicationSecret as string;
-		const consumerKey = credentials.consumerKey as string;
 
 		for (let i = 0; i < items.length; i++) {
 			try {
@@ -437,78 +431,19 @@ export class OvhContainerRegistry implements INodeType {
 					}
 				}
 
-				// Build the request
-				const timestamp = Math.round(Date.now() / 1000);
-				const fullUrl = `${endpoint}${path}`;
-
-				// Prepare body for signature exactly like official OVH SDK
-				let bodyForSignature = '';
-				if (method === 'POST' || method === 'PUT') {
-					if (Object.keys(body).length > 0) {
-						// Match official OVH SDK: JSON.stringify + unicode escaping
-						bodyForSignature = JSON.stringify(body).replace(/[\u0080-\uFFFF]/g, (m) => {
-							return '\\u' + ('0000' + m.charCodeAt(0).toString(16)).slice(-4);
-						});
-					}
-				}
-
-				// Generate signature exactly like official OVH SDK
-				const signatureElements = [
-					applicationSecret,
-					consumerKey,
-					method,
-					fullUrl,
-					bodyForSignature,
-					timestamp,
-				];
-
-				const signature =
-					'$1$' + createHash('sha1').update(signatureElements.join('+')).digest('hex');
-
-				const headers: any = {
-					'X-Ovh-Application': applicationKey,
-					'X-Ovh-Consumer': consumerKey,
-					'X-Ovh-Signature': signature,
-					'X-Ovh-Timestamp': timestamp.toString(),
-				};
-
-				const options: IRequestOptions = {
-					method,
-					url: fullUrl,
-					headers,
-					json: true, // Always parse JSON responses
-				};
-
-				// Only add body and content-type for POST/PUT requests
-				if (method === 'POST' || method === 'PUT') {
-					if (Object.keys(body).length > 0) {
-						options.body = body;
-						headers['Content-Type'] = 'application/json';
-					}
-				}
-
-				responseData = await this.helpers.request(options);
-
-				// Parse JSON manually for GET requests
-				if (method === 'GET' && typeof responseData === 'string') {
-					try {
-						responseData = JSON.parse(responseData);
-					} catch (error) {
-						// If JSON parsing fails, keep the original response
-					}
-				}
+				responseData = await ovhApiRequest(this, method, path, body);
 
 				if (Array.isArray(responseData)) {
 					// For arrays, create proper objects based on the operation
 					responseData.forEach((item) => {
 						if (typeof item === 'string' || typeof item === 'number') {
-							returnData.push({ json: { value: item } });
+							returnData.push({ json: { value: item }, pairedItem: { item: i } });
 						} else {
-							returnData.push({ json: item });
+							returnData.push({ json: item, pairedItem: { item: i } });
 						}
 					});
 				} else {
-					returnData.push(responseData as IDataObject);
+					returnData.push({ json: responseData as IDataObject, pairedItem: { item: i } });
 				}
 			} catch (error) {
 				if (this.continueOnFail()) {
@@ -521,6 +456,6 @@ export class OvhContainerRegistry implements INodeType {
 			}
 		}
 
-		return [this.helpers.returnJsonArray(returnData)];
+		return [returnData];
 	}
 }
