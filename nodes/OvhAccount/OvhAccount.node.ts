@@ -1592,8 +1592,11 @@ export class OvhAccount implements INodeType {
 							qs.orderId = filters.orderId;
 						}
 					} else if (operation === 'download') {
-						// The OVH API has no /me/bill/{billId}/download route. The bill
-						// itself carries a pre-signed `pdfUrl`, which is fetched directly.
+						// On the EU and CA APIs the bill carries a pre-signed `pdfUrl`,
+						// which is fetched directly. The US API instead returns a Control
+						// Panel link (https://us.ovhcloud.com/manager/...#/download?...)
+						// that only serves the manager's HTML; there the download link
+						// comes from /me/bill/{billId}/download, which only exists on US.
 						const billId = this.getNodeParameter('billId', i) as string;
 						const binaryPropertyName = this.getNodeParameter(
 							'binaryPropertyName',
@@ -1602,7 +1605,17 @@ export class OvhAccount implements INodeType {
 						) as string;
 
 						const bill = (await ovhApiRequest(this, 'GET', `/me/bill/${billId}`)) as IDataObject;
-						const pdfUrl = (bill.pdfUrl ?? bill.url) as string | undefined;
+						let pdfUrl = (bill.pdfUrl ?? bill.url) as string | undefined;
+
+						if (pdfUrl?.includes('#')) {
+							pdfUrl = (await ovhApiRequest(
+								this,
+								'GET',
+								`/me/bill/${billId}/download`,
+								undefined,
+								{ extension: 'pdf' },
+							)) as string | undefined;
+						}
 
 						if (!pdfUrl) {
 							throw new NodeOperationError(
@@ -1613,6 +1626,14 @@ export class OvhAccount implements INodeType {
 						}
 
 						const pdf = await ovhDownload(this, pdfUrl);
+
+						if (pdf.subarray(0, 5).toString('latin1') !== '%PDF-') {
+							throw new NodeOperationError(
+								this.getNode(),
+								`The download for bill "${billId}" is not a PDF (${pdf.length} bytes from ${pdfUrl.split('?')[0]})`,
+								{ itemIndex: i },
+							);
+						}
 
 						binaryByRow.set(returnData.length, {
 							[binaryPropertyName]: await this.helpers.prepareBinaryData(
